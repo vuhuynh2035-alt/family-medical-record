@@ -2038,20 +2038,112 @@ body.help-mode-active #btn-help-mobile {
     transition: box-shadow 0.3s;
 }
 
-/* Công tắc bật/tắt từng API Key */
-.ai-key-switch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap; user-select: none; }
-.ai-key-switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+/* Công tắc bật/tắt (chữ nằm TRONG nút, không đè lên nhau) */
+.ai-key-switch { position: relative; display: inline-block; width: 66px; height: 30px; cursor: pointer; user-select: none; flex: 0 0 auto; }
+.ai-key-switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; z-index: 2; }
 .ai-key-switch-track {
-    position: relative; width: 38px; height: 22px; border-radius: 11px;
-    background: #cbd5e1; transition: background 0.2s; flex: 0 0 auto;
+    position: absolute; inset: 0; border-radius: 15px; background: #cbd5e1;
+    box-shadow: inset 2px 2px 5px rgba(0,0,0,0.18); transition: background 0.2s;
 }
 .ai-key-switch-track::after {
-    content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
-    border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.3); transition: transform 0.2s;
+    content: ''; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px;
+    border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.35); transition: transform 0.2s;
 }
 .ai-key-switch input:checked + .ai-key-switch-track { background: #10b981; }
-.ai-key-switch input:checked + .ai-key-switch-track::after { transform: translateX(16px); }
+.ai-key-switch input:checked + .ai-key-switch-track::after { transform: translateX(36px); }
+.ai-key-switch-text {
+    position: absolute; top: 0; bottom: 0; right: 9px; display: flex; align-items: center;
+    font-size: 11.5px; font-weight: 800; letter-spacing: 0.3px; color: #475569; pointer-events: none; transition: all 0.2s;
+}
+.ai-key-switch input:checked ~ .ai-key-switch-text { right: auto; left: 10px; color: #fff; }
 .ai-key-switch input:focus-visible + .ai-key-switch-track { outline: 3px solid #f59e0b; outline-offset: 2px; }
 .ai-key-switch input.quota-highlight + .ai-key-switch-track { outline: 3px solid #f59e0b; outline-offset: 2px; }
-.ai-key-switch-text { font-size: 12px; font-weight: 700; min-width: 22px; }
 .ai-key-off { opacity: 0.5; }
+
+/* ===== Cấu hình AI: thẻ riêng từng AI, nhiều API Key, tick "Trả phí" ===== */
+#ai-keys-container { display: flex; flex-direction: column; gap: 18px; }
+.ai-provider-card {
+    --pc: #2563eb;
+    position: relative;
+    border-radius: 16px;
+    border: 1.5px solid color-mix(in srgb, var(--pc) 35%, transparent);
+    border-top: 5px solid var(--pc);
+    background: color-mix(in srgb, var(--pc) 5%, var(--bg-color, #e0e5ec));
+    box-shadow: 4px 4px 10px rgba(0,0,0,0.08), -3px -3px 8px rgba(255,255,255,0.6);
+    padding: 14px 14px 12px;
+}
+.ai-provider-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.ai-provider-titlebox { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ai-provider-dot {
+    width: 34px; height: 34px; flex: 0 0 34px; border-radius: 50%;
+    background: var(--pc); color: #fff; font-weight: 800; font-size: 16px;
+    display: flex; align-items: center; justify-content: center;
+}
+.ai-provider-title { font-weight: 800; font-size: 16px; color: var(--pc); line-height: 1.2; }
+.ai-provider-sum { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+.ai-provider-sum-empty { color: #b45309; }
+.ai-provider-links { display: flex; gap: 12px; font-size: 12.5px; }
+.ai-link-getkey { color: var(--pc); font-weight: 700; text-decoration: underline; }
+.ai-link-guide { color: var(--text-muted); text-decoration: underline; }
+
+.ai-section {
+    border-radius: 12px; padding: 10px 12px; margin-top: 10px;
+    background: rgba(255,255,255,0.45); border: 1px solid rgba(0,0,0,0.06);
+    font-size: 12.5px; line-height: 1.55;
+}
+.ai-section-title { font-weight: 700; font-size: 13px; color: var(--text-color); margin-bottom: 4px; }
+.ai-keys-hint { margin: 0 0 8px; }
+.ai-keyrows { display: flex; flex-direction: column; gap: 8px; }
+.ai-key-row {
+    border-radius: 10px; padding: 8px 10px; border-left: 5px solid #94a3b8;
+    background: rgba(255,255,255,0.7);
+}
+.ai-key-row.is-free { border-left-color: #10b981; background: rgba(16,185,129,0.07); }
+.ai-key-row.is-paid { border-left-color: #f59e0b; background: rgba(245,158,11,0.09); }
+.ai-key-line { display: flex; align-items: center; gap: 10px; }
+.ai-key-line-sub { margin-top: 6px; justify-content: space-between; flex-wrap: wrap; }
+.ai-key-input { flex: 1 1 auto; min-width: 0; }
+.ai-paid-tick {
+    display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; cursor: pointer;
+    font-weight: 700; font-size: 13px; color: #b45309; user-select: none;
+}
+.ai-paid-tick input { width: 18px; height: 18px; accent-color: #f59e0b; cursor: pointer; }
+.ai-paid-tick input:disabled { cursor: not-allowed; }
+.ai-key-del {
+    border: 0; background: transparent; color: #b91c1c; cursor: pointer; padding: 4px 6px; border-radius: 8px;
+    display: inline-flex; align-items: center;
+}
+.ai-key-del:hover { background: rgba(185,28,28,0.1); }
+.ai-key-add { margin-top: 8px; font-size: 13px; padding: 6px 12px; display: inline-flex; align-items: center; gap: 4px; }
+.ai-badge { display: inline-block; font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 6px; white-space: nowrap; }
+.ai-badge-free { background: rgba(16,185,129,0.15); color: #047857; }
+.ai-badge-paid { background: rgba(245,158,11,0.18); color: #b45309; }
+.ai-quota { background: rgba(0,0,0,0.035); }
+
+/* Tác vụ: mỗi việc một khung, ghi rõ AI + mô hình sẽ dùng */
+#ai-tasks-container { display: flex; flex-direction: column; gap: 10px; }
+.ai-task-card { border-radius: 12px; padding: 10px 12px; background: rgba(255,255,255,0.45); border: 1px solid rgba(0,0,0,0.06); }
+.ai-task-title { display: block; font-weight: 700; font-size: 13.5px; color: var(--primary-blue); margin-bottom: 6px; }
+.ai-task-plan { --pc: #2563eb; margin-top: 7px; font-size: 12.5px; padding: 6px 10px; border-radius: 8px; border-left: 4px solid var(--pc); background: color-mix(in srgb, var(--pc) 8%, transparent); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ai-task-plan-label { color: var(--text-muted); }
+.ai-task-plan-note { flex-basis: 100%; color: #b45309; font-size: 12px; }
+
+/* Hộp xác nhận dùng API trả phí: ghi rõ tác vụ / AI / mô hình / key */
+.ai-consent-card { border-radius: 10px; border-left: 5px solid #f59e0b; background: rgba(245,158,11,0.08); padding: 8px 12px; margin: 0 0 4px; }
+.ai-consent-row { display: flex; gap: 10px; padding: 3px 0; font-size: 13.5px; }
+.ai-consent-label { flex: 0 0 82px; color: var(--text-muted); }
+.ai-consent-value { font-weight: 700; flex: 1; word-break: break-word; }
+
+/* Thẻ AI thu gọn khi đang tắt */
+.ai-provider-head { cursor: pointer; margin-bottom: 0; }
+.ai-provider-headright { display: flex; align-items: center; gap: 8px; }
+.ai-provider-chev { transition: transform 0.2s; color: var(--text-muted); }
+.ai-provider-card:not(.is-collapsed) .ai-provider-chev { transform: rotate(180deg); }
+.ai-provider-card:not(.is-collapsed) .ai-provider-head { margin-bottom: 10px; }
+.ai-provider-card.is-collapsed .ai-provider-body { display: none; }
+.ai-provider-card.is-off { border-top-color: #94a3b8; }
+.ai-provider-card.is-off .ai-provider-dot { background: #94a3b8; }
+.ai-provider-card.is-off.is-collapsed { opacity: 0.8; padding-bottom: 10px; }
+.ai-provider-body .ai-provider-links { justify-content: flex-end; margin-bottom: 2px; }
+.ai-provider-head { flex-wrap: nowrap; }
+.ai-provider-titlebox { flex: 1 1 auto; }

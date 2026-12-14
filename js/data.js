@@ -117,6 +117,8 @@ const DataManager = {
             // Mỗi tác vụ: 'auto' (app tự chọn) hoặc 'nhàCungCấp|môHình'.
             aiTasks: { ocr: 'auto', assessment: 'auto', search: 'auto', trend: 'auto', chat: 'auto' },
             // Mỗi nhà cung cấp tối đa 2 khóa: '<p>ApiKey' (MIỄN PHÍ) và '<p>ApiKeyPaid' (TRẢ PHÍ).
+            // Từ phiên bản mới: danh sách key nhiều khóa mỗi AI — aiKeyList: { provider: [{ id, key, paid, off }] } (các trường trên vẫn được ghi song song để tương thích).
+            aiKeyList: {},
             geminiApiKey: '', geminiApiKeyPaid: '',
             zhipuApiKey: '', zhipuApiKeyPaid: '',
             openaiApiKeyPaid: '', anthropicApiKeyPaid: '', deepseekApiKeyPaid: '',
@@ -462,7 +464,7 @@ const DataManager = {
     // ---- EXPORT / IMPORT ----
     // Các trường trong family_settings thuộc nhóm "API Key & bảo mật" (nhạy cảm — người dùng chọn có sao lưu hay không).
     isSensitiveSettingField(name) {
-        return /ApiKey(Paid)?$/.test(name) || name === 'apiKey' || name === 'pinHash' || name === 'pinEnabled';
+        return /ApiKey(Paid)?$/.test(name) || name === 'aiKeyList' || name === 'apiKey' || name === 'pinHash' || name === 'pinEnabled';
     },
     // Dữ liệu chỉ có ý nghĩa trên từng máy (mức dùng API ước tính) — không bao giờ đưa vào file sao lưu.
     isDeviceLocalSettingField(name) {
@@ -582,6 +584,8 @@ const DataManager = {
                     const sensitive = this.isSensitiveSettingField(f);
                     if ((sensitive && contains.apiKeys) || (!sensitive && contains.settings)) merged[f] = fromFile[f];
                 });
+                // File sao lưu cũ (chưa có danh sách key nhiều khóa): bỏ danh sách trên máy để các key cũ vừa nhập có hiệu lực
+                if (contains.apiKeys && !('aiKeyList' in fromFile)) delete merged.aiKeyList;
                 localStorage.setItem('family_settings', JSON.stringify(merged));
             }
             if (contains.data && images) {

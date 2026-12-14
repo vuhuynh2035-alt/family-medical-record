@@ -401,6 +401,7 @@ function check(name, condition) {
   await page.waitForTimeout(100);
   const hiddenChinaKeys = await page.evaluate(() => !document.getElementById('ai-key-deepseek-paid') && !document.getElementById('ai-key-zhipu-free') && !!document.getElementById('ai-key-gemini-free') && !!document.getElementById('ai-key-gemini-paid'));
   check('Chọn Việt Nam: ẩn AI Trung Quốc, hiện ô key Gemini miễn phí + trả phí', hiddenChinaKeys);
+  await page.evaluate(() => document.querySelector('.ai-provider-card[data-provider=openai]')._setOpen(true));
   await page.fill('#ai-key-openai-paid', 'sk-test-openai');
   await page.selectOption('#ai-task-chat', 'openai|gpt-4o-mini');
   await page.click('#btn-save-settings');
@@ -416,7 +417,9 @@ function check(name, condition) {
   await page.waitForTimeout(100);
   const hiddenGlobalKeys = await page.evaluate(() => !document.getElementById('ai-key-gemini-free') && !document.getElementById('ai-key-openai-paid') && !!document.getElementById('ai-key-deepseek-paid') && !!document.getElementById('ai-key-zhipu-free'));
   check('Chọn Trung Quốc: ẩn Gemini/ChatGPT/Claude, chỉ hiện DeepSeek & Zhipu', hiddenGlobalKeys);
+  await page.evaluate(() => document.querySelector('.ai-provider-card[data-provider=deepseek]')._setOpen(true));
   await page.fill('#ai-key-deepseek-paid', 'sk-test-deepseek-key');
+  await page.evaluate(() => document.querySelector('.ai-provider-card[data-provider=zhipu]')._setOpen(true));
   await page.fill('#ai-key-zhipu-free', 'test-zhipu-key.123');
   await page.click('#btn-save-settings');
   await page.waitForTimeout(150);
@@ -667,7 +670,7 @@ function check(name, condition) {
   const policy = await page.evaluate(async () => {
     const out = {};
     const keep = JSON.stringify(DataManager.getSettings());
-    const reset = (patch) => { localStorage.setItem('family_settings', keep); DataManager.saveSettings(Object.assign({ aiCaps: {}, aiSpendBy: {}, aiFreeState: {} }, patch)); AIConfig.resetApprovals(); };
+    const reset = (patch) => { localStorage.setItem('family_settings', keep); DataManager.saveSettings(Object.assign({ aiCaps: {}, aiSpendBy: {}, aiFreeState: {}, aiKeyList: {}, aiKeyOff: {} }, patch)); AIConfig.resetApprovals(); };
     const realFetch = window.fetch;
     const calls = [];
     window.fetch = async (url, opt) => {

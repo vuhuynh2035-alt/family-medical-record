@@ -80,11 +80,17 @@ const AIService = {
         const prov = AIConfig.PROVIDERS[provider];
         const info = cause.quotaInfo || {};
         const kind = info.kind || 'unknown';
+        if (kind === 'billing') {
+            const eb = new Error(`${prov.name} từ chối vì TÀI KHOẢN hết tiền/credit hoặc chưa thanh toán (mô hình ${AIConfig.modelLabel(provider, model)}). Lỗi này KHÔNG tự phục hồi sau vài phút và không liên quan hạn mức trần trong app: hãy nạp thêm tiền/kiểm tra thanh toán trên trang ${prov.short}. Nhà cung cấp báo: ${info.apiMessage || ''}`);
+            eb.isPaused = true;
+            eb.notice = { tone: 'paid-provider', provider, model, kind, apiMessage: info.apiMessage };
+            return eb;
+        }
         const resetAt = AIConfig.computeReset(provider, kind === 'unknown' ? 'minute' : kind, info);
         const label = AIConfig.kindRule(provider, kind).label;
-        const e = new Error(`API TRẢ PHÍ của ${prov.name} (mô hình ${AIConfig.modelLabel(provider, model)}) bị nhà cung cấp giới hạn: ${label}. Thử lại lúc ${AIConfig.formatReset(resetAt)}. Đây là giới hạn của tài khoản ${prov.short}, không phải hạn mức trần trong app.`);
+        const e = new Error(`API TRẢ PHÍ của ${prov.name} (mô hình ${AIConfig.modelLabel(provider, model)}) bị nhà cung cấp giới hạn: ${label}. Thử lại lúc ${AIConfig.formatReset(resetAt)}. Đây là giới hạn của tài khoản ${prov.short}, không phải hạn mức trần trong app.${info.apiMessage ? ` Nhà cung cấp báo: ${info.apiMessage}` : ''} (Thời gian chờ là ước tính của app${info.retryMs ? ' theo nhà cung cấp' : ''}; nếu thử lại vẫn lỗi thì kiểm tra tài khoản/thanh toán.)`);
         e.isPaused = true;
-        e.notice = { tone: 'paid-provider', provider, model, kind, resetAt };
+        e.notice = { tone: 'paid-provider', provider, model, kind, resetAt, apiMessage: info.apiMessage };
         return e;
     },
 
@@ -104,7 +110,7 @@ const AIService = {
                 key: `keyoff|${p}|${slot}`, tone: 'cap',
                 title: `${prov.short}: API Key ${slot === 'paid' ? 'trả phí' : 'miễn phí'} đang TẮT`,
                 lines: [`Công việc «${taskLabel}» cần ${prov.name} (${modelName}) nhưng key này đang được tắt tạm thời nên app không dùng.`],
-                actions: [{ label: `Bật API Key ${slot === 'paid' ? 'trả phí' : 'miễn phí'} của ${prov.short}`, run: () => AISettingsUI.focusField(`ai-key-${p}-${slot}-on`) }]
+                actions: [{ label: `Bật API Key ${slot === 'paid' ? 'trả phí' : 'miễn phí'} của ${prov.short}`, run: () => AISettingsUI.focusKeyRow(p, slot, 'on') }]
             };
         }
         if (e.isCap) {
@@ -117,20 +123,28 @@ const AIService = {
                 actions: [goCap]
             };
         }
+        if (n.tone === 'paid-provider' && n.kind === 'billing') {
+            return {
+                key: `paid|${p}|billing`, tone: 'paid',
+                title: `${prov.short}: tài khoản hết tiền/credit hoặc chưa thanh toán`,
+                lines: [`Công việc «${taskLabel}» (${modelName}) không chạy được. KHÔNG tự phục hồi theo thời gian và không phải hạn mức trần trong app.`, `${prov.short} báo: ${n.apiMessage || 'insufficient quota'}`],
+                actions: [{ label: `Mở trang tài khoản ${prov.short}`, url: prov.keyUrl }]
+            };
+        }
         if (n.tone === 'paid-provider') {
             const rule = AIConfig.freeRule(p);
             return {
                 key: `paid|${p}`, tone: 'paid', resetAt: n.resetAt,
                 title: `${prov.short}: API TRẢ PHÍ bị nhà cung cấp giới hạn (${AIConfig.kindRule(p, n.kind).label})`,
-                lines: [`Công việc «${taskLabel}» (${modelName}) tạm không chạy được. Đây là giới hạn của tài khoản ${prov.short}, không phải hạn mức trần trong app.`],
+                lines: [`Công việc «${taskLabel}» (${modelName}) tạm không chạy được. Đây là giới hạn của tài khoản ${prov.short}, không phải hạn mức trần trong app.`, ...(n.apiMessage ? [`${prov.short} báo: ${n.apiMessage}`] : [])],
                 actions: rule && rule.docUrl ? [{ label: 'Xem/nâng giới hạn trên trang nhà cung cấp', url: rule.docUrl }] : []
             };
         }
         // API MIỄN PHÍ hết hạn mức
         const actions = [];
         if (n.reason === 'declined') actions.push({ label: 'Cho phép dùng API trả phí tới lúc phục hồi', run: () => AIConfig.allowPaidUntilReset(p, n.model || plan.model) });
-        if (n.reason === 'paidoff') actions.push({ label: `Bật API Key trả phí của ${prov.short}`, run: () => AISettingsUI.focusField(`ai-key-${p}-paid-on`) });
-        if (n.reason === 'nopaid') actions.push({ label: `Thêm API Key trả phí cho ${prov.short}`, run: () => AISettingsUI.focusField(`ai-key-${p}-paid`) });
+        if (n.reason === 'paidoff') actions.push({ label: `Bật API Key trả phí của ${prov.short}`, run: () => AISettingsUI.focusKeyRow(p, 'paid', 'on') });
+        if (n.reason === 'nopaid') actions.push({ label: `Thêm API Key trả phí cho ${prov.short}`, run: () => AISettingsUI.focusKeyRow(p, 'paid', 'input') });
         if (n.reason !== 'short' && AIConfig.getKeys(p).paid && AIConfig.isCapReached(p)) actions.push(goCap);
         const rule = AIConfig.freeRule(p);
         return {
@@ -155,56 +169,72 @@ const AIService = {
         const plan = AIConfig.resolve(task);
         const p = plan.provider;
         const prov = AIConfig.PROVIDERS[p];
-        const keys = AIConfig.getKeys(p);
-        const raw = AIConfig.getKeys(p, true); // gồm cả key đang tắt
+        const all = AIConfig.keyList(p); // gồm cả key đang tắt
+        const freeKeys = AIConfig.activeKeys(p, false);
+        const paidKeys = AIConfig.activeKeys(p, true);
+        const rawFree = all.some(k => !k.paid);
+        const rawPaid = all.some(k => k.paid);
         const modelLabel = AIConfig.modelLabel(p, plan.model);
-        const mk = (tier, apiKey) => ({ provider: p, model: plan.model, apiKey, tier, usage: null });
+        const taskDef = AIConfig.TASKS.find(t => t.id === task);
+        const mk = (tier, k) => ({ provider: p, model: plan.model, apiKey: k.key, keyId: k.id, tier, usage: null });
         let reason = 'model';
         let resetAt = null;
         let kind = null;
 
-        if (!plan.paidOnly && keys.free) {
-            let st = AIConfig.getFreeState(p, plan.model);
-            if (!st.exhausted) {
+        if (!plan.paidOnly && freeKeys.length) {
+            // Thử lần lượt các key MIỄN PHÍ còn hạn mức (mỗi key có hạn mức riêng); key nào hết thì chuyển key kế tiếp.
+            let pool = AIConfig.freePool(p, plan.model);
+            for (const k of pool.available) {
                 try {
-                    const out = await fn(mk('free', keys.free));
-                    AIConfig.recordFreeUse(p, plan.model);
+                    const out = await fn(mk('free', k));
+                    AIConfig.recordFreeUse(p, plan.model, Date.now(), k.id);
                     return out;
                 } catch (e) {
                     if (!(e && e.isQuota)) throw e;
-                    AIConfig.markFreeExhausted(p, plan.model, e.quotaInfo);
-                    st = AIConfig.getFreeState(p, plan.model);
-                    console.warn(`[AI] Hết hạn mức miễn phí của ${prov.name} (${plan.model}), phục hồi lúc ${new Date(st.resetAt).toLocaleString('vi-VN')}.`);
+                    AIConfig.markFreeExhausted(p, plan.model, e.quotaInfo, Date.now(), k.id);
+                    console.warn(`[AI] Hết hạn mức miễn phí của ${prov.name} (${plan.model}, ${AIConfig.keyLabel(p, k.id)}).`);
                 }
             }
-            // Tới đây: API miễn phí của mô hình này đang hết hạn mức và chưa tới giờ phục hồi.
-            if (st.kind === 'minute') throw AIConfig.pausedError(p, plan.model, st, 'short'); // giới hạn ngắn hạn: chờ rồi thử lại, không cần trả phí
-            if (!keys.paid) throw AIConfig.pausedError(p, plan.model, st, raw.paid ? 'paidoff' : 'nopaid');
+            // Tới đây: MỌI key miễn phí của mô hình này đang hết hạn mức và chưa tới giờ phục hồi.
+            pool = AIConfig.freePool(p, plan.model);
+            const st = pool.earliest;
+            if (!st) throw new Error('Không có API Key miễn phí nào dùng được.');
+            if (pool.keys.every(x => x.state.kind === 'minute')) throw AIConfig.pausedError(p, plan.model, st, 'short'); // giới hạn ngắn hạn: chờ rồi thử lại, không cần trả phí
+            if (!paidKeys.length) throw AIConfig.pausedError(p, plan.model, st, rawPaid ? 'paidoff' : 'nopaid');
             reason = 'quota';
             resetAt = st.resetAt;
             kind = st.kind;
-        } else if (!keys.paid) {
-            if (raw.paid) throw this._keyOffError(p, 'paid');
-            if (plan.paidOnly && keys.free) {
-                throw new Error(`Mô hình "${modelLabel}" (${prov.name}) chỉ có ở API trả phí. Hãy nhập API Key trả phí trong Cài đặt > Trí tuệ nhân tạo, hoặc chọn mô hình miễn phí cho tác vụ này.`);
+        } else if (!paidKeys.length) {
+            if (rawPaid) throw this._keyOffError(p, 'paid');
+            if (plan.paidOnly && freeKeys.length) {
+                throw new Error(`Mô hình "${modelLabel}" (${prov.name}) chỉ có ở API trả phí. Hãy thêm API Key và tick "Trả phí" trong Cài đặt > Trí tuệ nhân tạo, hoặc chọn mô hình miễn phí cho tác vụ này.`);
             }
-            if (raw.free) throw this._keyOffError(p, 'free');
+            if (rawFree) throw this._keyOffError(p, 'free');
             throw new Error(`Vui lòng thiết lập ${prov.name} API Key trong Cài đặt > Trí tuệ nhân tạo trước khi dùng tính năng này.`);
         }
         // Key miễn phí đang tắt nhưng key trả phí còn bật: hỏi rõ trước khi dùng trả phí
-        if (!plan.paidOnly && raw.free && !keys.free) reason = 'freeoff';
+        if (!plan.paidOnly && rawFree && !freeKeys.length) reason = 'freeoff';
 
-        await AIConfig.authorizePaid({ provider: p, model: plan.model, reason, resetAt, kind, providerName: prov.name, modelLabel });
-        const ctx = mk('paid', keys.paid);
-        let text;
-        try {
-            text = await fn(ctx);
-        } catch (e) {
-            if (e && e.isQuota) throw this._paidProviderLimitError(p, plan.model, e); // API TRẢ PHÍ bị chính nhà cung cấp giới hạn (không phải hạn mức trần của app)
-            throw e;
+        const hint = AIConfig.keyHint(paidKeys[0].key);
+        await AIConfig.authorizePaid({
+            provider: p, model: plan.model, reason, resetAt, kind, providerName: prov.name, modelLabel,
+            taskLabel: taskDef ? taskDef.label : '',
+            keyLabel: AIConfig.keyLabel(p, paidKeys[0].id) + (hint ? ` (${hint})` : '') + (paidKeys.length > 1 ? ` · còn ${paidKeys.length - 1} key trả phí dự phòng` : '')
+        });
+        // Thử lần lượt các key TRẢ PHÍ; key nào bị nhà cung cấp giới hạn thì chuyển key kế tiếp.
+        let lastQuota = null;
+        for (const k of paidKeys) {
+            const ctx = mk('paid', k);
+            try {
+                const text = await fn(ctx);
+                AIConfig.recordUsage(p, plan.model, ctx.usage);
+                return text;
+            } catch (e) {
+                if (e && e.isQuota) { lastQuota = e; continue; }
+                throw e;
+            }
         }
-        AIConfig.recordUsage(p, plan.model, ctx.usage);
-        return text;
+        throw this._paidProviderLimitError(p, plan.model, lastQuota); // API TRẢ PHÍ bị chính nhà cung cấp giới hạn (không phải hạn mức trần của app)
     },
 
     /**
@@ -249,6 +279,10 @@ const AIService = {
         e.isQuota = true;
         e.quotaInfo = info || {};
         return e;
+    },
+    /** Lỗi do hết tiền/hết credit/chưa thanh toán của tài khoản (KHÔNG tự phục hồi theo thời gian). */
+    _isBilling(msg, code) {
+        return /insufficient_quota|billing|credit balance|current quota|insufficient balance|exceeded your current quota/i.test(`${msg || ''} ${code || ''}`);
     },
     _isQuotaResponse(response, apiMsg, code) {
         return response.status === 429 && (/quota|balance|exceed|insufficient|billing|limit/i.test(apiMsg || '') || /quota|balance/i.test(String(code || '')));
@@ -382,7 +416,13 @@ const AIService = {
     _finishChat({ response, data, label }, ctx) {
         if (!response.ok) {
             const msg = data.error?.message || `Lỗi khi gọi ${label} API.`;
-            if (this._isQuotaResponse(response, msg, data.error?.code)) throw this._quotaError(`Hết hạn mức sử dụng của API Key ${label}. ${msg}`, { kind: [1302, 1305].includes(Number(data.error?.code)) ? 'minute' : 'unknown' });
+            if (this._isQuotaResponse(response, msg, data.error?.code)) {
+                const ra = Number(response.headers && response.headers.get && response.headers.get('retry-after'));
+                throw this._quotaError(`Hết hạn mức sử dụng của API Key ${label}. ${msg}`, {
+                    kind: this._isBilling(msg, data.error?.code) ? 'billing' : ([1302, 1305].includes(Number(data.error?.code)) ? 'minute' : 'unknown'),
+                    retryMs: ra > 0 ? ra * 1000 : 0, apiMessage: msg
+                });
+            }
             throw new Error(msg);
         }
         if (data.usage) ctx.usage = { in: data.usage.prompt_tokens || 0, out: data.usage.completion_tokens || 0 };
@@ -425,7 +465,7 @@ const AIService = {
         const data = await response.json();
         if (!response.ok) {
             const msg = data.error?.message || "Lỗi khi gọi Anthropic API.";
-            if (this._isQuotaResponse(response, msg)) throw this._quotaError(`Hết hạn mức sử dụng của API Key Claude. ${msg}`);
+            if (this._isQuotaResponse(response, msg)) throw this._quotaError(`Hết hạn mức sử dụng của API Key Claude. ${msg}`, { kind: this._isBilling(msg) ? 'billing' : 'unknown', apiMessage: msg });
             throw new Error(msg);
         }
         if (data.usage) ctx.usage = { in: data.usage.input_tokens || 0, out: data.usage.output_tokens || 0 };

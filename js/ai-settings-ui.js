@@ -4,6 +4,7 @@
  * và hạn mức trần chi phí API trả phí. Logic chính sách nằm ở js/ai-policy.js.
  */
 const AISettingsUI = {
+    _expanded: {}, // AI nào được người dùng mở/thu gọn thủ công (mặc định: AI đang tắt thì thu gọn)
     draftKeys: {}, // khóa đã gõ nhưng chưa lưu (giữ lại khi đổi quốc gia qua lại)
     _bound: false,
 
@@ -21,6 +22,7 @@ const AISettingsUI = {
     /** Dựng lại toàn bộ khu vực cài đặt AI từ dữ liệu đã lưu (gọi mỗi lần mở Cài đặt). */
     render() {
         this.draftKeys = {};
+        this._expanded = {};
         const region = document.getElementById('input-ai-region');
         if (region) region.value = AIConfig.getRegion();
         this.renderHint();
@@ -41,14 +43,31 @@ const AISettingsUI = {
             : 'Mặc định dùng Google Gemini. AI của Trung Quốc được ẩn cho gọn.';
     },
 
+    /** Các dòng key đang hiển thị của AI p (đọc từ giao diện; chưa dựng thì lấy từ dữ liệu đã lưu). */
+    rowsOf(p) {
+        const wrap = document.getElementById(`ai-keyrows-${p}`);
+        if (!wrap) return AIConfig.keyList(p);
+        return [...wrap.querySelectorAll('.ai-key-row')].map(r => ({
+            id: r.dataset.keyId,
+            key: r.querySelector('.ai-key-input').value.trim(),
+            paid: r.querySelector('.ai-paid-tick input').checked,
+            off: !r.querySelector('.ai-key-switch input').checked
+        }));
+    },
+
     captureKeys() {
         AIConfig.visibleProviders(this._renderedRegion).forEach(p => {
-            const f = document.getElementById(`ai-key-${p}-free`);
-            const d = document.getElementById(`ai-key-${p}-paid`);
+            if (!document.getElementById(`ai-keyrows-${p}`)) return;
             const c = document.getElementById(`ai-cap-${p}`);
-            if (!f && !d) return;
-            this.draftKeys[p] = { free: f ? f.value.trim() : undefined, paid: d ? d.value.trim() : undefined, cap: c ? c.value.trim() : undefined };
+            this.draftKeys[p] = { rows: this.rowsOf(p), cap: c ? c.value.trim() : undefined };
         });
+    },
+
+    /** Dòng key mặc định khi AI chưa có key nào: AI có gói miễn phí -> 1 ô miễn phí + 1 ô trả phí; AI chỉ trả phí -> 1 ô trả phí. */
+    _blankRows(prov) {
+        return prov.freeSlot
+            ? [{ id: 'free', key: '', paid: false, off: false }, { id: 'paid', key: '', paid: true, off: false }]
+            : [{ id: 'paid', key: '', paid: true, off: false }];
     },
 
     renderKeys() {
@@ -59,89 +78,253 @@ const AISettingsUI = {
         box.innerHTML = '';
         AIConfig.visibleProviders(region).forEach(p => {
             const prov = AIConfig.PROVIDERS[p];
-            const saved = AIConfig.getKeys(p, true);
             const draft = this.draftKeys[p] || {};
-            const wrap = document.createElement('div');
-            wrap.className = 'form-group';
-            wrap.style.cssText = 'margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px dashed rgba(0,0,0,0.08);';
+            const saved = AIConfig.keyList(p);
+            const rows = (draft.rows && draft.rows.length ? draft.rows : saved).map(r => Object.assign({}, r));
+            // Luôn có sẵn ít nhất 1 ô trống cho mỗi loại key mà AI này hỗ trợ (ô trống không được lưu)
+            this._blankRows(prov).forEach(b => { if (!rows.some(r => r.paid === b.paid) && !rows.some(r => r.id === b.id)) rows.push(b); });
 
+            const card = document.createElement('section');
+            card.className = 'ai-provider-card';
+            card.dataset.provider = p;
+            card.style.setProperty('--pc', prov.color);
+
+            // Đầu thẻ: tên AI + tóm tắt + công tắc BẬT/TẮT cả AI; bấm vào đầu thẻ để mở/thu gọn
             const head = document.createElement('div');
-            head.style.cssText = 'display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:5px; margin-bottom:6px;';
-            const title = document.createElement('span');
-            title.style.cssText = `font-weight:600; color:${prov.color};`;
-            title.textContent = `${prov.name} — API Key`;
+            head.className = 'ai-provider-head';
+            head.setAttribute('role', 'button');
+            head.tabIndex = 0;
+            const titleBox = document.createElement('div');
+            titleBox.className = 'ai-provider-titlebox';
+            const dot = document.createElement('span');
+            dot.className = 'ai-provider-dot';
+            dot.textContent = prov.short.charAt(0);
+            const tt = document.createElement('div');
+            const title = document.createElement('div');
+            title.className = 'ai-provider-title';
+            title.textContent = prov.name;
+            const sum = document.createElement('div');
+            sum.className = 'ai-provider-sum';
+            sum.id = `ai-keysum-${p}`;
+            tt.append(title, sum);
+            titleBox.append(dot, tt);
+            const headRight = document.createElement('div');
+            headRight.className = 'ai-provider-headright';
+            const master = document.createElement('label');
+            master.className = 'ai-key-switch';
+            master.title = 'Bật/tắt dùng AI này (bật/tắt tất cả key của AI). AI đang tắt sẽ được thu gọn.';
+            const mc = document.createElement('input');
+            mc.type = 'checkbox';
+            mc.id = `ai-master-${p}`;
+            const mtrack = document.createElement('span');
+            mtrack.className = 'ai-key-switch-track';
+            const mtxt = document.createElement('span');
+            mtxt.className = 'ai-key-switch-text';
+            master.append(mc, mtrack, mtxt);
+            const chev = document.createElement('span');
+            chev.className = 'material-symbols-rounded ai-provider-chev';
+            chev.textContent = 'expand_more';
+            headRight.append(master, chev);
+            head.append(titleBox, headRight);
+            card.appendChild(head);
+
+            const body = document.createElement('div');
+            body.className = 'ai-provider-body';
+            card.appendChild(body);
             const links = document.createElement('div');
-            links.style.cssText = 'display:flex; gap:8px; font-size:12px;';
+            links.className = 'ai-provider-links';
             const a1 = document.createElement('a');
             a1.href = prov.keyUrl; a1.target = '_blank'; a1.rel = 'noopener noreferrer';
-            a1.style.cssText = `color:${prov.color}; font-weight:600; text-decoration:underline;`;
+            a1.className = 'ai-link-getkey';
             a1.textContent = 'Lấy key ↗';
             const a2 = document.createElement('a');
-            a2.href = '#'; a2.className = 'btn-create-key'; a2.dataset.provider = p;
-            a2.style.cssText = 'color:var(--text-muted); text-decoration:underline;';
-            a2.textContent = '(Hướng dẫn)';
+            a2.href = '#'; a2.className = 'btn-create-key ai-link-guide'; a2.dataset.provider = p;
+            a2.textContent = 'Hướng dẫn';
             links.append(a1, a2);
-            head.append(title, links);
-            wrap.appendChild(head);
+            body.appendChild(links);
 
-            const addInput = (slot, placeholder, value) => {
-                const row = document.createElement('div');
-                row.style.cssText = 'display:flex; gap:8px; align-items:center; margin-top:6px;';
-                const tag = document.createElement('span');
-                tag.style.cssText = `font-size:11.5px; font-weight:700; padding:3px 7px; border-radius:6px; white-space:nowrap; ${slot === 'free' ? 'background:rgba(16,185,129,0.15); color:#047857;' : 'background:rgba(245,158,11,0.18); color:#b45309;'}`;
-                tag.textContent = slot === 'free' ? 'Miễn phí' : 'Trả phí';
-                const input = document.createElement('input');
-                input.type = 'password';
-                input.id = `ai-key-${p}-${slot}`;
-                input.className = 'neumorphic-input';
-                input.placeholder = placeholder;
-                input.autocomplete = 'off';
-                input.style.flex = '1';
-                input.value = value || '';
-                input.addEventListener('input', () => this.renderQuotaStatus(p));
-                // Công tắc BẬT/TẮT riêng cho key này: tắt = app không dùng key (key vẫn được giữ lại)
-                const sw = document.createElement('label');
-                sw.className = 'ai-key-switch';
-                sw.title = 'Bật/tắt dùng API Key này. Tắt = app tạm không dùng key (key vẫn được giữ), bật lại khi cần.';
-                const cb = document.createElement('input');
-                cb.type = 'checkbox';
-                cb.id = `ai-key-${p}-${slot}-on`;
-                cb.checked = !AIConfig.isKeyOff(p, slot);
-                const track = document.createElement('span');
-                track.className = 'ai-key-switch-track';
-                const txt = document.createElement('span');
-                txt.className = 'ai-key-switch-text';
-                const paint = () => { txt.textContent = cb.checked ? 'Bật' : 'Tắt'; input.classList.toggle('ai-key-off', !cb.checked); };
-                paint();
-                cb.addEventListener('change', () => {
-                    AIConfig.setKeyOff(p, slot, !cb.checked); // lưu ngay: đây là công tắc an toàn
-                    paint();
-                    this.renderQuotaStatus(p);
-                    this.renderTasks(this.collectTasks());
-                    showToast(`${cb.checked ? 'Đã BẬT' : 'Đã TẮT'} API Key ${slot === 'free' ? 'miễn phí' : 'trả phí'} của ${prov.short}.`, cb.checked ? 'success' : 'error');
-                });
-                sw.append(cb, track, txt);
-                row.append(tag, sw, input);
-                wrap.appendChild(row);
+            const hasActive = rows.some(r => r.key && !r.off);
+            const setOpen = (open) => {
+                this._expanded[p] = open;
+                card.classList.toggle('is-collapsed', !open);
+                head.setAttribute('aria-expanded', String(open));
             };
-            if (prov.freeSlot) {
-                addInput('free', `Key miễn phí — được ưu tiên dùng trước (${prov.placeholder})`, draft.free !== undefined ? draft.free : saved.free);
-                addInput('paid', 'Key trả phí — chỉ dùng khi bạn đồng ý', draft.paid !== undefined ? draft.paid : saved.paid);
-            } else {
-                addInput('paid', `Key trả phí (${prov.placeholder}) — chỉ dùng khi bạn đồng ý`, draft.paid !== undefined ? draft.paid : saved.paid);
-            }
-            wrap.appendChild(this.buildQuotaBox(p, prov, draft));
-            wrap.appendChild(this.buildModelTools(p, prov));
-            box.appendChild(wrap);
+            setOpen(this._expanded[p] !== undefined ? this._expanded[p] : hasActive);
+            const toggle = (e) => { if (e.target.closest('.ai-key-switch')) return; setOpen(card.classList.contains('is-collapsed')); };
+            head.addEventListener('click', toggle);
+            head.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(e); } });
+            card._setOpen = setOpen;
+
+            // Khối API Key: nhiều key, mỗi key có ô tick "Trả phí"
+            const sec = document.createElement('div');
+            sec.className = 'ai-section';
+            const st = document.createElement('div');
+            st.className = 'ai-section-title';
+            st.textContent = 'API Key';
+            const hint = document.createElement('div');
+            hint.className = 'help-text ai-keys-hint';
+            hint.textContent = prov.freeSlot
+                ? 'Có thể nhập nhiều key. Key KHÔNG tick "Trả phí" dùng cho mô hình miễn phí (hết hạn mức thì tự chuyển sang key miễn phí kế tiếp). Key có tick "Trả phí" chỉ dùng cho yêu cầu trả phí, sau khi bạn đồng ý.'
+                : 'AI này chỉ có API trả phí. Có thể nhập nhiều key; app dùng lần lượt, key nào bị giới hạn thì chuyển sang key kế tiếp.';
+            const list = document.createElement('div');
+            list.id = `ai-keyrows-${p}`;
+            list.className = 'ai-keyrows';
+            rows.forEach(r => list.appendChild(this.buildKeyRow(p, prov, r)));
+            const add = document.createElement('button');
+            add.type = 'button';
+            add.className = 'secondary-btn neumorphic-btn ai-key-add';
+            add.id = `ai-key-add-${p}`;
+            add.innerHTML = '<span class="material-symbols-rounded" style="font-size:18px;">add</span> Thêm API Key';
+            add.addEventListener('click', () => {
+                const row = this.buildKeyRow(p, prov, { id: AIConfig.newKeyId(), key: '', paid: !prov.freeSlot, off: false });
+                list.appendChild(row);
+                this.refreshSummary(p);
+                row.querySelector('.ai-key-input').focus();
+            });
+            sec.append(st, hint, list, add);
+            body.appendChild(sec);
+            body.appendChild(this.buildQuotaBox(p, prov, draft));
+            body.appendChild(this.buildModelTools(p, prov));
+
+            // Công tắc tổng của AI: tắt/bật tất cả key đã nhập
+            mc.addEventListener('change', () => {
+                const withKey = [...list.querySelectorAll('.ai-key-row')].filter(r => r.querySelector('.ai-key-input').value.trim());
+                if (!withKey.length) {
+                    mc.checked = false;
+                    setOpen(true);
+                    showToast(`Hãy nhập API Key của ${prov.short} trước.`, 'error');
+                    list.querySelector('.ai-key-input')?.focus();
+                    return;
+                }
+                withKey.forEach(r => {
+                    const cb = r.querySelector('.ai-key-switch input');
+                    if (cb.checked !== mc.checked) { cb._silent = true; cb.checked = mc.checked; cb.dispatchEvent(new Event('change')); }
+                });
+                setOpen(mc.checked);
+                this.refreshSummary(p);
+                showToast(`${mc.checked ? 'Đã BẬT' : 'Đã TẮT'} ${prov.short}.`, mc.checked ? 'success' : 'error');
+            });
+            box.appendChild(card);
+            this.refreshSummary(p);
             this.renderModelList(p);
         });
+    },
+
+    /** Dòng tóm tắt số key dưới tên AI: "3 key · 2 miễn phí · 1 trả phí". */
+    refreshSummary(p) {
+        const el = document.getElementById(`ai-keysum-${p}`);
+        if (!el) return;
+        const rows = this.rowsOf(p).filter(r => r.key);
+        const free = rows.filter(r => !r.paid).length;
+        const paid = rows.filter(r => r.paid).length;
+        const on = rows.some(r => !r.off);
+        el.textContent = !rows.length ? 'Chưa có API Key · đang tắt' : `${on ? 'Đang bật' : 'Đang tắt'} · ${rows.length} key (${free} miễn phí, ${paid} trả phí)`;
+        el.classList.toggle('ai-provider-sum-empty', !on);
+        const mc = document.getElementById(`ai-master-${p}`);
+        if (mc) { mc.checked = on; const t = mc.parentElement.querySelector('.ai-key-switch-text'); if (t) t.textContent = on ? 'Bật' : 'Tắt'; }
+        const card = el.closest('.ai-provider-card');
+        if (card) card.classList.toggle('is-off', !on);
+    },
+
+    /** Một dòng API Key: [công tắc Bật/Tắt] [ô nhập key] [☑ Trả phí] [xóa]. */
+    buildKeyRow(p, prov, r) {
+        const row = document.createElement('div');
+        row.className = 'ai-key-row';
+        row.dataset.keyId = r.id;
+
+        const top = document.createElement('div');
+        top.className = 'ai-key-line';
+        const input = document.createElement('input');
+        input.type = 'password';
+        input.id = `ai-key-${p}-${r.id}`;
+        input.className = 'neumorphic-input ai-key-input';
+        input.placeholder = `API Key (${prov.placeholder})`;
+        input.autocomplete = 'off';
+        input.value = r.key || '';
+
+        // Ô tick "Trả phí": key này là key TRẢ PHÍ (dùng cho yêu cầu trả phí). Không tick = key MIỄN PHÍ.
+        const tick = document.createElement('label');
+        tick.className = 'ai-paid-tick';
+        tick.title = prov.freeSlot
+            ? 'Tick = key TRẢ PHÍ (chỉ dùng cho yêu cầu trả phí, sau khi bạn đồng ý). Không tick = key MIỄN PHÍ (dùng cho mô hình miễn phí).'
+            : 'AI này chỉ có API trả phí nên mọi key đều là key trả phí.';
+        const pc = document.createElement('input');
+        pc.type = 'checkbox';
+        pc.id = `ai-key-${p}-${r.id}-paid`;
+        pc.checked = prov.freeSlot ? !!r.paid : true;
+        pc.disabled = !prov.freeSlot;
+        const pt = document.createElement('span');
+        pt.textContent = 'Trả phí';
+        tick.append(pc, pt);
+        top.append(input, tick);
+
+        const bottom = document.createElement('div');
+        bottom.className = 'ai-key-line ai-key-line-sub';
+        const badge = document.createElement('span');
+        badge.className = 'ai-badge';
+        // Công tắc BẬT/TẮT riêng cho key này: tắt = app không dùng key (key vẫn được giữ lại)
+        const sw = document.createElement('label');
+        sw.className = 'ai-key-switch';
+        sw.title = 'Bật/tắt dùng API Key này. Tắt = app tạm không dùng key (key vẫn được giữ), bật lại khi cần.';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.id = `ai-key-${p}-${r.id}-on`;
+        cb.checked = !r.off;
+        const track = document.createElement('span');
+        track.className = 'ai-key-switch-track';
+        const txt = document.createElement('span');
+        txt.className = 'ai-key-switch-text';
+        sw.append(cb, track, txt);
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'ai-key-del';
+        del.title = 'Xóa key này (bấm Lưu để áp dụng)';
+        del.setAttribute('aria-label', 'Xóa API Key');
+        del.innerHTML = '<span class="material-symbols-rounded" style="font-size:18px;">delete</span>';
+        bottom.append(badge, sw, del);
+        row.append(top, bottom);
+
+        const paint = () => {
+            const paid = pc.checked;
+            row.classList.toggle('is-paid', paid);
+            row.classList.toggle('is-free', !paid);
+            badge.className = `ai-badge ${paid ? 'ai-badge-paid' : 'ai-badge-free'}`;
+            const hintTxt = AIConfig.keyHint(input.value.trim());
+            badge.textContent = (paid ? 'Key trả phí' : 'Key miễn phí') + (hintTxt ? ` ${hintTxt}` : '');
+            txt.textContent = cb.checked ? 'Bật' : 'Tắt';
+            input.classList.toggle('ai-key-off', !cb.checked);
+        };
+        paint();
+        input.addEventListener('input', () => { paint(); this.refreshSummary(p); this.renderQuotaStatus(p); });
+        pc.addEventListener('change', () => { paint(); this.refreshSummary(p); this.renderQuotaStatus(p); });
+        cb.addEventListener('change', () => {
+            paint();
+            // Công tắc là cơ chế an toàn nên lưu NGAY nếu key này đã được lưu từ trước
+            if (AIConfig.keyById(p, r.id)) AIConfig.setKeyOffById(p, r.id, !cb.checked);
+            this.renderQuotaStatus(p);
+            this.renderTasks(this.collectTasks());
+            this.refreshSummary(p);
+            if (cb._silent) { cb._silent = false; return; }
+            showToast(`${cb.checked ? 'Đã BẬT' : 'Đã TẮT'} API Key ${pc.checked ? 'trả phí' : 'miễn phí'} của ${prov.short}.`, cb.checked ? 'success' : 'error');
+        });
+        del.addEventListener('click', async () => {
+            if (input.value.trim() && !(await window.showConfirm(`Xóa API Key này của ${prov.short}? (Bấm Lưu để áp dụng)`))) return;
+            row.remove();
+            this.refreshSummary(p);
+            this.renderQuotaStatus(p);
+        });
+        return row;
     },
 
     /** Khung hạn mức của RIÊNG nhà cung cấp p: hạn mức miễn phí (nếu có) + hạn mức trần trả phí. */
     buildQuotaBox(p, prov, draft) {
         const box = document.createElement('div');
         box.id = `ai-quota-${p}`;
-        box.style.cssText = 'margin-top:10px; padding:10px 12px; border-radius:10px; background:rgba(0,0,0,0.03); font-size:12.5px; line-height:1.55;';
+        box.className = 'ai-section ai-quota';
+        const qt = document.createElement('div');
+        qt.className = 'ai-section-title';
+        qt.textContent = 'Hạn mức & chi phí';
+        box.appendChild(qt);
         if (prov.freeSlot) {
             const free = document.createElement('div');
             free.id = `ai-free-${p}`;
@@ -214,6 +397,8 @@ const AISettingsUI = {
         const go = (tries) => {
             const el = document.getElementById(inputId);
             if (!el) { if (tries > 0) setTimeout(() => go(tries - 1), 120); return; }
+            const card = el.closest('.ai-provider-card');
+            if (card && card._setOpen) card._setOpen(true);
             let d = el.closest('details');
             while (d) { d.open = true; d = d.parentElement ? d.parentElement.closest('details') : null; }
             el.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -222,6 +407,13 @@ const AISettingsUI = {
             setTimeout(() => el.classList.remove('quota-highlight'), 3000);
         };
         setTimeout(() => go(8), 150);
+    },
+
+    /** Cuộn tới ô key (what='input') hoặc công tắc bật/tắt (what='on') của key trả phí/miễn phí đầu tiên của AI p; chưa có thì tới nút "Thêm API Key". */
+    focusKeyRow(p, slot, what) {
+        const wantPaid = slot === 'paid';
+        const r = this.rowsOf(p).find(x => x.paid === wantPaid && (what === 'on' ? x.key : true));
+        this.focusField(r ? `ai-key-${p}-${r.id}${what === 'on' ? '-on' : ''}` : `ai-key-add-${p}`);
     },
 
     /** Hạn mức trần đang hiệu lực theo ô nhập (chưa lưu): AI không có gói miễn phí để trống = 0 = đóng. */
@@ -237,9 +429,10 @@ const AISettingsUI = {
     renderQuotaStatus(p) {
         const prov = AIConfig.PROVIDERS[p];
         const now = Date.now();
-        const paidEl = document.getElementById(`ai-key-${p}-paid`);
-        const paidOff = AIConfig.isKeyOff(p, 'paid');
-        const paidKey = paidOff ? '' : (paidEl ? paidEl.value.trim() : AIConfig.getKeys(p).paid);
+        const rows = this.rowsOf(p).filter(r => r.key);
+        const paidOff = !rows.some(r => r.paid && !r.off) && rows.some(r => r.paid && r.off);
+        const paidKey = rows.some(r => r.paid && !r.off) ? 'x' : '';
+        const freeRows = rows.filter(r => !r.paid && !r.off);
         const cap = this._capFromInput(p);
         const sp = AIConfig.getSpend(p);
 
@@ -249,15 +442,19 @@ const AISettingsUI = {
         if (free) {
             free.dataset.provider = p;
             const rule = AIConfig.freeRule(p);
-            const states = AIConfig.freeStatesOf(p, now);
+            const freeIds = new Set(freeRows.map(r => r.id));
+            const states = AIConfig.freeStatesOf(p, now).filter(st => freeIds.has(st.keyId));
             const blocked = states.filter(st => st.exhausted);
             const totalCalls = states.reduce((n, st) => n + (st.calls || 0), 0);
             free.innerHTML = '';
             const line = document.createElement('div');
             line.style.fontWeight = '600';
-            if (blocked.length) {
+            if (!freeRows.length) {
+                line.style.color = 'var(--text-muted)';
+                line.textContent = 'Chưa có API Key miễn phí đang bật. Key KHÔNG tick "Trả phí" sẽ là key miễn phí.';
+            } else if (blocked.length) {
                 line.style.color = '#b91c1c';
-                line.textContent = `⛔ API MIỄN PHÍ đang hết hạn mức (${blocked.length} mô hình):`;
+                line.textContent = `⛔ API MIỄN PHÍ đang hết hạn mức (${blocked.length} mục):`;
             } else {
                 line.style.color = '#047857';
                 line.textContent = `✅ API miễn phí còn dùng được · app đã ghi nhận ${totalCalls} lượt miễn phí hôm nay.`;
@@ -267,7 +464,7 @@ const AISettingsUI = {
                 const row = document.createElement('div');
                 row.style.cssText = 'margin:3px 0 0 4px;';
                 const name = AIConfig.modelLabel(p, st.model);
-                row.append(`• ${name}: hết ${AIConfig.kindRule(p, st.kind).label} — phục hồi sau `);
+                row.append(`• ${name}${freeRows.length > 1 ? ' · ' + AIConfig.keyLabel(p, st.keyId) : ''}: hết ${AIConfig.kindRule(p, st.kind).label} — phục hồi sau `);
                 const cd = document.createElement('b');
                 cd.className = 'quota-countdown-clock';
                 cd.dataset.countdownTo = String(st.resetAt);
@@ -408,6 +605,31 @@ const AISettingsUI = {
         return out;
     },
 
+    /** Dòng "Đang dùng: AI · mô hình · loại" dưới ô chọn của một tác vụ. */
+    paintTaskPlan(taskId, value) {
+        const el = document.getElementById(`ai-task-plan-${taskId}`);
+        if (!el) return;
+        const plan = AIConfig.planFor(taskId, value, this.currentRegion());
+        const prov = AIConfig.PROVIDERS[plan.provider];
+        el.style.setProperty('--pc', prov.color);
+        el.innerHTML = '';
+        const lab = document.createElement('span');
+        lab.className = 'ai-task-plan-label';
+        lab.textContent = 'Sẽ dùng:';
+        const who = document.createElement('b');
+        who.textContent = `${prov.name} · ${AIConfig.modelLabel(plan.provider, plan.model)}`;
+        const tag = document.createElement('span');
+        tag.className = `ai-badge ${plan.paidOnly ? 'ai-badge-paid' : 'ai-badge-free'}`;
+        tag.textContent = plan.paidOnly ? 'Trả phí' : 'Miễn phí';
+        el.append(lab, who, tag);
+        if (plan.paidOnly) {
+            const n = document.createElement('div');
+            n.className = 'ai-task-plan-note';
+            n.textContent = 'Mỗi lần dùng, app sẽ hỏi bạn xác nhận (ghi rõ AI và mô hình) vì có tính phí.';
+            el.appendChild(n);
+        }
+    },
+
     renderTasks(current) {
         const box = document.getElementById('ai-tasks-container');
         if (!box) return;
@@ -415,11 +637,10 @@ const AISettingsUI = {
         box.innerHTML = '';
         AIConfig.TASKS.forEach(t => {
             const group = document.createElement('div');
-            group.className = 'form-group';
-            group.style.marginBottom = '10px';
+            group.className = 'ai-task-card';
             const label = document.createElement('label');
             label.setAttribute('for', `ai-task-${t.id}`);
-            label.style.cssText = 'font-weight:600; font-size:13.5px; color:var(--primary-blue);';
+            label.className = 'ai-task-title';
             label.textContent = t.label;
             const sel = document.createElement('select');
             sel.id = `ai-task-${t.id}`;
@@ -434,8 +655,13 @@ const AISettingsUI = {
             });
             const want = current && current[t.id];
             sel.value = want && choices.some(c => c.value === want) ? want : 'auto';
-            group.append(label, sel);
+            const plan = document.createElement('div');
+            plan.id = `ai-task-plan-${t.id}`;
+            plan.className = 'ai-task-plan';
+            sel.addEventListener('change', () => this.paintTaskPlan(t.id, sel.value));
+            group.append(label, sel, plan);
             box.appendChild(group);
+            this.paintTaskPlan(t.id, sel.value);
         });
     },
 
@@ -443,19 +669,17 @@ const AISettingsUI = {
     collect() {
         this.captureKeys();
         const patch = { aiRegion: this.currentRegion(), aiTasks: this.collectTasks() };
+        const saved = DataManager.getSettings();
+        const acc = { aiKeyList: saved.aiKeyList, aiKeyOff: saved.aiKeyOff };
         Object.keys(this.draftKeys).forEach(p => {
             const k = this.draftKeys[p];
-            const prov = AIConfig.PROVIDERS[p];
-            if (!prov) return;
-            if (prov.freeSlot) {
-                if (k.free !== undefined) Object.assign(patch, AIConfig.keyPatch(p, 'free', k.free));
-                if (k.paid !== undefined) Object.assign(patch, AIConfig.keyPatch(p, 'paid', k.paid));
-            } else if (k.paid !== undefined) {
-                Object.assign(patch, AIConfig.keyPatch(p, 'paid', k.paid));
-            }
+            if (!AIConfig.PROVIDERS[p] || !k.rows) return;
+            const pt = AIConfig.keyListPatch(p, k.rows, acc);
+            Object.assign(acc, pt);
+            Object.assign(patch, pt);
         });
         // Hạn mức trần trả phí RIÊNG từng AI: để trống = chưa đặt (AI không có gói miễn phí sẽ bị đóng), số >= 0 = đã đặt
-        const caps = Object.assign({}, DataManager.getSettings().aiCaps);
+        const caps = Object.assign({}, saved.aiCaps);
         Object.keys(this.draftKeys).forEach(p => {
             const raw = this.draftKeys[p].cap;
             if (raw === undefined || !AIConfig.PROVIDERS[p]) return;
@@ -470,15 +694,9 @@ const AISettingsUI = {
     // Nhà cung cấp có API liệt kê mô hình (Zhipu thì không).
     LISTABLE: ['gemini', 'openai', 'anthropic', 'deepseek'],
 
-    /** Các key đang có của nhà cung cấp p (ô đang gõ trước, rồi key đã lưu), không trùng. */
+    /** Các key đang bật của nhà cung cấp p (theo ô đang gõ), không trùng. */
     _keysFor(p) {
-        this.captureKeys();
-        const d = this.draftKeys[p] || {};
-        const saved = AIConfig.getKeys(p, true);
-        const list = [];
-        if (!AIConfig.isKeyOff(p, 'free')) list.push(d.free !== undefined ? d.free : saved.free);
-        if (!AIConfig.isKeyOff(p, 'paid')) list.push(d.paid !== undefined ? d.paid : saved.paid);
-        return [...new Set(list.filter(Boolean))];
+        return [...new Set(this.rowsOf(p).filter(r => r.key && !r.off).map(r => r.key))];
     },
 
     /** Tải danh sách mô hình mới nhất mà key của RIÊNG nhà cung cấp p dùng được, lưu và hiện ngay dưới AI đó. */

@@ -118,29 +118,94 @@ const AIConfig = {
     },
 
     // ---------------------------------------------------------------- Khóa API
+    // Mỗi AI có DANH SÁCH key: { id, key, paid, off }. paid=true: key TRẢ PHÍ (chỉ dùng cho yêu cầu trả phí, sau khi người dùng đồng ý);
+    // paid=false: key MIỄN PHÍ (được ưu tiên cho mô hình miễn phí). Có thể có nhiều key mỗi loại để tận dụng nhiều hạn mức miễn phí.
+    // Dữ liệu cũ (<p>ApiKey = miễn phí, <p>ApiKeyPaid = trả phí, aiKeyOff) được đọc thành 2 key có id 'free' / 'paid'.
+    keyList(provider) {
+        const s = DataManager.getSettings();
+        const prov = this.PROVIDERS[provider];
+        const saved = (s.aiKeyList || {})[provider];
+        let list;
+        if (Array.isArray(saved)) {
+            list = saved.filter(k => k && typeof k.key === 'string' && k.key.trim()).map(k => ({ id: String(k.id), key: k.key.trim(), paid: !!k.paid, off: !!k.off }));
+        } else {
+            const off = s.aiKeyOff || {};
+            const free = (s[provider + 'ApiKey'] || '').trim();
+            const paid = (s[provider + 'ApiKeyPaid'] || '').trim();
+            list = [];
+            if (prov && prov.freeSlot) {
+                if (free) list.push({ id: 'free', key: free, paid: false, off: !!off[provider + ':free'] });
+                if (paid) list.push({ id: 'paid', key: paid, paid: true, off: !!off[provider + ':paid'] });
+            } else if (paid || free) {
+                list.push({ id: 'paid', key: paid || free, paid: true, off: !!off[provider + ':paid'] });
+            }
+        }
+        // AI không có gói miễn phí: mọi key đều là key trả phí
+        if (prov && !prov.freeSlot) list.forEach(k => { k.paid = true; });
+        return list;
+    },
+    /** Các key đang BẬT của một AI theo loại (paid=true: trả phí, false: miễn phí). */
+    activeKeys(provider, paid) {
+        return this.keyList(provider).filter(k => !k.off && k.paid === !!paid);
+    },
+    /** Key theo id (kể cả key đang tắt). */
+    keyById(provider, id) {
+        return this.keyList(provider).find(k => k.id === id) || null;
+    },
+    /** Tên gọi dễ đọc của một key: "Key miễn phí 2" / "Key trả phí 1" (đánh số theo thứ tự trong cùng loại). */
+    keyLabel(provider, id) {
+        const k = this.keyById(provider, id);
+        if (!k) return 'API Key';
+        const same = this.keyList(provider).filter(x => x.paid === k.paid);
+        const n = same.findIndex(x => x.id === k.id) + 1;
+        return `Key ${k.paid ? 'trả phí' : 'miễn phí'}${same.length > 1 ? ' ' + n : ''}`;
+    },
+    /** Chuỗi 6 ký tự cuối của key để nhận diện (không lộ key). */
+    keyHint(key) {
+        return key && key.length > 8 ? '…' + key.slice(-4) : '';
+    },
+    newKeyId() {
+        return 'k' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    },
     /**
-     * Các key đang dùng được của một AI. Key đang TẮT (công tắc trong Cài đặt) coi như không có.
+     * Các key đang dùng được của một AI (key đầu tiên mỗi loại; key đang TẮT coi như không có).
      * raw=true: trả cả key đang tắt (dùng cho giao diện, để không làm mất key đã nhập).
      */
     getKeys(provider, raw = false) {
-        const s = DataManager.getSettings();
-        let free = (s[provider + 'ApiKey'] || '').trim();
-        let paid = (s[provider + 'ApiKeyPaid'] || '').trim();
-        if (!this.PROVIDERS[provider].freeSlot) { paid = paid || free; free = ''; }
-        if (!raw) {
-            const off = s.aiKeyOff || {};
-            if (off[provider + ':free']) free = '';
-            if (off[provider + ':paid']) paid = '';
-        }
-        return { free, paid };
+        const list = this.keyList(provider).filter(k => raw || !k.off);
+        const f = list.find(k => !k.paid);
+        const d = list.find(k => k.paid);
+        return { free: f ? f.key : '', paid: d ? d.key : '' };
     },
     isKeyOff(provider, slot) {
-        return !!(DataManager.getSettings().aiKeyOff || {})[`${provider}:${slot}`];
+        const list = this.keyList(provider).filter(k => k.paid === (slot === 'paid'));
+        return list.length > 0 && list.every(k => k.off);
     },
     setKeyOff(provider, slot, off) {
-        const m = Object.assign({}, DataManager.getSettings().aiKeyOff);
-        if (off) m[`${provider}:${slot}`] = true; else delete m[`${provider}:${slot}`];
-        DataManager.saveSettings({ aiKeyOff: m });
+        const list = this.keyList(provider).map(k => (k.paid === (slot === 'paid') ? Object.assign({}, k, { off: !!off }) : k));
+        DataManager.saveSettings(this.keyListPatch(provider, list));
+    },
+    /** Đặt trạng thái bật/tắt cho đúng 1 key. */
+    setKeyOffById(provider, id, off) {
+        const list = this.keyList(provider).map(k => (k.id === id ? Object.assign({}, k, { off: !!off }) : k));
+        DataManager.saveSettings(this.keyListPatch(provider, list));
+    },
+    /** Patch lưu danh sách key của 1 AI, đồng thời ghi lại các trường cũ (key đầu tiên mỗi loại) để sao lưu/tương thích. */
+    keyListPatch(provider, list, base) {
+        const s = base || DataManager.getSettings();
+        const seen = new Set();
+        const clean = list.filter(k => k && k.key && k.key.trim()).map(k => ({ id: k.id, key: k.key.trim(), paid: !!k.paid, off: !!k.off }))
+            .filter(k => (seen.has(k.key) ? false : (seen.add(k.key), true))); // bỏ key trùng
+        const all = Object.assign({}, s.aiKeyList, { [provider]: clean });
+        const f = clean.find(k => !k.paid);
+        const d = clean.find(k => k.paid);
+        const prov = this.PROVIDERS[provider];
+        const patch = { aiKeyList: all, aiKeyOff: Object.assign({}, s.aiKeyOff) };
+        patch[provider + 'ApiKey'] = prov.freeSlot ? (f ? f.key : '') : '';
+        patch[provider + 'ApiKeyPaid'] = d ? d.key : '';
+        delete patch.aiKeyOff[provider + ':free'];
+        delete patch.aiKeyOff[provider + ':paid'];
+        return patch;
     },
     hasKey(provider) {
         const k = this.getKeys(provider);
@@ -150,16 +215,14 @@ const AIConfig = {
         const def = this.TASKS.find(t => t.id === task);
         return this.visibleProviders().some(p => this.hasKey(p) && (!def || !def.vision || this.PROVIDERS[p].vision));
     },
-    /** Trả về object cài đặt để lưu 1 key vào đúng ô (free|paid). */
+    /** Trả về object cài đặt để lưu 1 key vào đúng ô (free|paid) — dùng cho trình hướng dẫn: thay key đầu tiên của loại đó. */
     keyPatch(provider, slot, value) {
-        const patch = {};
-        if (!this.PROVIDERS[provider].freeSlot) {
-            patch[provider + 'ApiKeyPaid'] = value;
-            patch[provider + 'ApiKey'] = ''; // dọn ô cũ để không bị hiểu nhầm
-        } else {
-            patch[provider + (slot === 'paid' ? 'ApiKeyPaid' : 'ApiKey')] = value;
-        }
-        return patch;
+        const wantPaid = !this.PROVIDERS[provider].freeSlot || slot === 'paid';
+        const list = this.keyList(provider);
+        const idx = list.findIndex(k => k.paid === wantPaid);
+        if (idx >= 0) list[idx] = Object.assign({}, list[idx], { key: value });
+        else list.push({ id: wantPaid ? 'paid' : 'free', key: value, paid: wantPaid, off: false });
+        return this.keyListPatch(provider, list);
     },
 
     // ---------------------------------------------------------------- Mô hình
@@ -235,6 +298,16 @@ const AIConfig = {
             }
         }
         return this.autoPick(task);
+    },
+    /** Kế hoạch (AI + mô hình) ứng với một giá trị đang chọn trong ô của tác vụ ('auto' hoặc 'AI|mô hình'). */
+    planFor(task, value, regionId) {
+        const def = this.TASKS.find(t => t.id === task) || { vision: false };
+        if (value && value !== 'auto') {
+            const [p, m] = value.split('|');
+            const mi = this.PROVIDERS[p] && this.findModel(p, m, def.vision);
+            if (mi) return { provider: p, model: m, paidOnly: !!mi.paid, auto: false };
+        }
+        return this.autoPick(task, regionId);
     },
     /** Danh sách lựa chọn cho <select> của 1 tác vụ. */
     choicesFor(task, regionId) {
@@ -390,8 +463,8 @@ const AIConfig = {
         return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     },
     /** Khóa theo dõi: giới hạn tính riêng từng mô hình. */
-    freeKey(provider, model) {
-        return `${provider}|${model || '*'}`;
+    freeKey(provider, model, keyId) {
+        return `${provider}|${model || '*'}${keyId && keyId !== 'free' ? '|' + keyId : ''}`;
     },
     /** Mốc phục hồi (mili-giây) của một kiểu giới hạn. info.retryMs = thời gian chờ nhà cung cấp báo (nếu có). */
     computeReset(provider, kind, info, now = Date.now()) {
@@ -401,37 +474,52 @@ const AIConfig = {
         return now + ms + 1000;
     },
     /** Trạng thái hạn mức miễn phí của (AI, mô hình): { exhausted, resetAt, kind, calls }. Tự gỡ "hết" khi đã tới giờ phục hồi. */
-    getFreeState(provider, model, now = Date.now()) {
+    getFreeState(provider, model, now = Date.now(), keyId) {
         const all = DataManager.getSettings().aiFreeState || {};
-        const k = this.freeKey(provider, model);
+        const k = this.freeKey(provider, model, keyId);
         const st = all[k] || {};
         const calls = st.day === this._freeDayKey(provider, now) ? (st.calls || 0) : 0;
-        if (st.resetAt && now < st.resetAt) return { exhausted: true, resetAt: st.resetAt, kind: st.kind || 'unknown', exhaustedAt: st.exhaustedAt || null, calls, model };
+        if (st.resetAt && now < st.resetAt) return { exhausted: true, resetAt: st.resetAt, kind: st.kind || 'unknown', exhaustedAt: st.exhaustedAt || null, calls, model, keyId: keyId || 'free' };
         if (st.resetAt) { // đã tới giờ phục hồi -> dùng lại API miễn phí
             DataManager.saveSettings({ aiFreeState: Object.assign({}, all, { [k]: { day: st.day, calls: st.day === this._freeDayKey(provider, now) ? (st.calls || 0) : 0 } }) });
         }
-        return { exhausted: false, resetAt: null, kind: null, calls, model };
+        return { exhausted: false, resetAt: null, kind: null, calls, model, keyId: keyId || 'free' };
     },
     /** Mọi mô hình đã theo dõi của một AI: [{ model, exhausted, resetAt, kind, calls }]. */
     freeStatesOf(provider, now = Date.now()) {
         const all = DataManager.getSettings().aiFreeState || {};
-        return Object.keys(all).filter(k => k.startsWith(provider + '|')).map(k => this.getFreeState(provider, k.slice(provider.length + 1), now));
+        return Object.keys(all).filter(k => k.startsWith(provider + '|')).map(k => {
+            const [model, keyId] = k.slice(provider.length + 1).split('|');
+            return this.getFreeState(provider, model, now, keyId);
+        });
+    },
+    /**
+     * Hạn mức miễn phí gộp của (AI, mô hình) qua TẤT CẢ key miễn phí đang bật (mỗi key có hạn mức riêng):
+     * { keys:[{key, state}], available:[key chưa hết], allExhausted, earliest: trạng thái phục hồi sớm nhất }.
+     */
+    freePool(provider, model, now = Date.now()) {
+        const keys = this.activeKeys(provider, false).map(k => ({ key: k, state: this.getFreeState(provider, model, now, k.id) }));
+        const available = keys.filter(x => !x.state.exhausted).map(x => x.key);
+        const blocked = keys.filter(x => x.state.exhausted).map(x => x.state);
+        // Chỉ khi mọi key đều hết thì mới cần "phục hồi sớm nhất"; ưu tiên loại giới hạn theo ngày (nặng hơn) làm đại diện nếu có.
+        const earliest = blocked.slice().sort((a, b) => a.resetAt - b.resetAt)[0] || null;
+        return { keys, available, allExhausted: keys.length > 0 && available.length === 0, earliest };
     },
     /** Ghi nhận API miễn phí vừa hết hạn mức của (AI, mô hình) và tính mốc phục hồi theo đúng kiểu giới hạn. */
-    markFreeExhausted(provider, model, info, now = Date.now()) {
+    markFreeExhausted(provider, model, info, now = Date.now(), keyId) {
         const kind = (info && info.kind) || 'unknown';
         const resetAt = this.computeReset(provider, kind, info, now);
         const all = Object.assign({}, DataManager.getSettings().aiFreeState);
-        const k = this.freeKey(provider, model);
+        const k = this.freeKey(provider, model, keyId);
         const prev = all[k] || {};
         const day = this._freeDayKey(provider, now);
         all[k] = { day, calls: prev.day === day ? (prev.calls || 0) : 0, exhaustedAt: now, resetAt, kind };
         DataManager.saveSettings({ aiFreeState: all });
         return { resetAt, kind };
     },
-    recordFreeUse(provider, model, now = Date.now()) {
+    recordFreeUse(provider, model, now = Date.now(), keyId) {
         const all = Object.assign({}, DataManager.getSettings().aiFreeState);
-        const k = this.freeKey(provider, model);
+        const k = this.freeKey(provider, model, keyId);
         const prev = all[k] || {};
         const day = this._freeDayKey(provider, now);
         all[k] = Object.assign({}, prev, { day, calls: (prev.day === day ? (prev.calls || 0) : 0) + 1 });
@@ -476,8 +564,9 @@ const AIConfig = {
         const prov = this.PROVIDERS[provider];
         if (!k.free && !k.paid) return { ok: true, note: '' };
         if (prov.freeSlot && k.free) {
-            const st = this.getFreeState(provider, model);
-            if (st.exhausted) {
+            const pool = this.freePool(provider, model);
+            if (pool.allExhausted) {
+                const st = pool.earliest;
                 if (st.kind !== 'minute' && this.paidUsable(provider)) return { ok: true, note: 'hết hạn mức miễn phí — sẽ hỏi dùng trả phí' };
                 return { ok: false, note: `hết hạn mức, dùng lại lúc ${this.formatResetShort(st.resetAt)}` };
             }
@@ -528,8 +617,8 @@ const AIConfig = {
     },
     /** Cho phép dùng API trả phí của AI/mô hình này tới khi hạn mức miễn phí phục hồi (nút bấm sau khi đã từ chối). */
     allowPaidUntilReset(provider, model) {
-        const st = this.getFreeState(provider, model);
-        if (st.exhausted) { const ak = this.freeKey(provider, model); this._approved[ak] = st.resetAt; delete this._declined[ak]; }
+        const pool = this.freePool(provider, model);
+        if (pool.allExhausted) { const ak = this.freeKey(provider, model); this._approved[ak] = pool.earliest.resetAt; delete this._declined[ak]; }
     },
     async authorizePaid(info) {
         const p = info.provider;
@@ -562,34 +651,69 @@ const AIConfig = {
         this._approved[ak] = isQuota ? info.resetAt : 'session';
         if (this.isCapReached(p)) throw this.capError(p);
     },
+    /**
+     * Hộp thoại xin đồng ý dùng API trả phí. Ghi RÕ: tác vụ nào, AI nào, mô hình nào, key trả phí nào, chi phí tháng này.
+     * info: { provider, model, reason, resetAt, kind, providerName, modelLabel, taskLabel?, keyLabel? }
+     */
     _askPaidConsent(info) {
         return new Promise(resolve => {
             const sp = this.getSpend(info.provider);
+            const cap = this.getCap(info.provider);
             const overlay = document.createElement('div');
             overlay.className = 'modal-overlay';
             overlay.style.zIndex = '10050';
             overlay.setAttribute('role', 'alertdialog');
             overlay.setAttribute('aria-modal', 'true');
             const box = document.createElement('div');
-            box.className = 'modal-content neumorphic-modal';
-            box.style.maxWidth = '420px';
+            box.className = 'modal-content neumorphic-modal ai-consent-box';
+            box.style.maxWidth = '440px';
             const h = document.createElement('h3');
             h.style.cssText = 'margin:0 0 10px;color:var(--primary-blue);';
             h.textContent = '💳 Cần dùng API trả phí';
+
+            // Bảng tóm tắt: việc gì · AI nào · mô hình nào · key nào
+            const prov = this.PROVIDERS[info.provider];
+            const card = document.createElement('div');
+            card.className = 'ai-consent-card';
+            card.style.borderLeftColor = prov ? prov.color : '#2563eb';
+            const addRow = (label, value, badge) => {
+                const r = document.createElement('div');
+                r.className = 'ai-consent-row';
+                const l = document.createElement('span');
+                l.className = 'ai-consent-label';
+                l.textContent = label;
+                const v = document.createElement('span');
+                v.className = 'ai-consent-value';
+                v.textContent = value;
+                if (badge) {
+                    const b = document.createElement('span');
+                    b.className = 'ai-badge ai-badge-paid';
+                    b.textContent = badge;
+                    v.append(' ', b);
+                }
+                r.append(l, v);
+                card.appendChild(r);
+            };
+            if (info.taskLabel) addRow('Tác vụ', info.taskLabel);
+            addRow('AI', info.providerName);
+            addRow('Mô hình', info.modelLabel, 'Trả phí');
+            if (info.keyLabel) addRow('API Key', info.keyLabel);
+            addRow('Tháng này', `đã dùng ước tính $${sp.usd.toFixed(2)} / trần $${cap.toFixed(2)}`);
+
             const p1 = document.createElement('p');
-            p1.style.cssText = 'font-size:14px;line-height:1.5;margin:0 0 8px;';
+            p1.style.cssText = 'font-size:14px;line-height:1.5;margin:10px 0 8px;';
             if (info.reason === 'quota') {
                 p1.textContent = `API MIỄN PHÍ của ${info.providerName} đã hết ${this.kindRule(info.provider, info.kind || 'day').label}. Hạn mức miễn phí sẽ phục hồi lúc ${this.formatReset(info.resetAt)}. Bạn có đồng ý dùng API TRẢ PHÍ của ${info.providerName} cho tới lúc đó không?`;
             } else if (info.reason === 'freeoff') {
-                p1.textContent = `API MIỄN PHÍ của ${info.providerName} đang TẮT. Tác vụ này sẽ dùng API TRẢ PHÍ của ${info.providerName} (mô hình "${info.modelLabel}"). Bạn có đồng ý không?`;
+                p1.textContent = `API MIỄN PHÍ của ${info.providerName} đang TẮT. Tác vụ này sẽ dùng API TRẢ PHÍ. Bạn có đồng ý không?`;
             } else {
-                p1.textContent = `Tác vụ này đang dùng mô hình "${info.modelLabel}" (${info.providerName}) chỉ có ở API trả phí.`;
+                p1.textContent = `Mô hình "${info.modelLabel}" chỉ có ở API trả phí, nên tác vụ này sẽ tính phí. Bạn có đồng ý không?`;
             }
             const p2 = document.createElement('p');
             p2.style.cssText = 'font-size:13px;color:var(--text-muted);line-height:1.5;margin:0 0 14px;';
             p2.textContent = info.reason === 'quota'
-                ? `Tháng này ${info.providerName} đã dùng ước tính $${sp.usd.toFixed(2)} / trần $${this.getCap(info.provider).toFixed(2)}. Nếu đồng ý, app dùng API trả phí cho tới khi hạn mức miễn phí phục hồi rồi tự chuyển về API miễn phí. Nếu không, app dừng dùng ${info.providerName} tới lúc phục hồi.`
-                : `Tháng này ${info.providerName} đã dùng ước tính $${sp.usd.toFixed(2)} / trần $${this.getCap(info.provider).toFixed(2)}. Nếu đồng ý, app được dùng API trả phí cho các yêu cầu cần thiết đến khi bạn đóng app; lần mở sau sẽ hỏi lại.`;
+                ? `Nếu đồng ý, app dùng API trả phí cho tới khi hạn mức miễn phí phục hồi rồi tự chuyển về API miễn phí. Nếu không, app dừng dùng ${info.providerName} tới lúc phục hồi.`
+                : 'Nếu đồng ý, app được dùng API trả phí của mô hình này cho các yêu cầu cần thiết đến khi bạn đóng app; lần mở sau sẽ hỏi lại.';
             const row = document.createElement('div');
             row.style.cssText = 'display:flex;gap:10px;justify-content:flex-end;';
             const no = document.createElement('button');
@@ -603,7 +727,7 @@ const AIConfig = {
             no.addEventListener('click', () => done(false));
             yes.addEventListener('click', () => done(true));
             row.append(no, yes);
-            box.append(h, p1, p2, row);
+            box.append(h, card, p1, p2, row);
             overlay.appendChild(box);
             document.body.appendChild(overlay);
             yes.focus();
