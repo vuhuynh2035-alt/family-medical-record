@@ -293,10 +293,103 @@ function check(name, condition) {
   check('...vừa tự động mở báo cáo đánh giá vừa tạo', reportEditorOpen);
   const reportText = await page.$eval('#report-preview-mode', el => el.innerText);
   check('Nội dung báo cáo đánh giá được tạo đúng từ AI', reportText.includes('Báo cáo đánh giá'));
+  const completeBannerOk = await page.evaluate(() => {
+    const b = document.getElementById('ocr-status-banner');
+    return !!b && !b.classList.contains('hidden') && b.innerText.includes('hoàn tất đầy đủ (2/2)');
+  });
+  check('Quét AI hoàn tất: hiển thị khung trạng thái đầy đủ (2/2) trên form', completeBannerOk);
   await page.click('#modal-ai-report-editor .close-modal');
   await page.waitForTimeout(150);
   await page.click('#modal-record .close-modal');
   await page.waitForTimeout(150);
+
+  console.log('\n[Quét AI: hủy khi bấm Quay lại & cảnh báo khi kết quả bị cắt giữa chừng (MAX_TOKENS)]');
+  // 1. Giả lập AI chạy chậm -> bấm Quay lại giữa chừng -> phải hủy hẳn, không tự bật báo cáo về sau
+  await page.evaluate(() => {
+    window._origExtractForTest = AIService.extractDataFromImage;
+    window._origReportForTest = AIService.generateComprehensiveReport;
+    AIService.extractDataFromImage = (imgs, opts = {}) => new Promise((resolve, reject) => {
+      const t = setTimeout(() => resolve({ date: '2026-07-07', hospital: 'BV Trễ', type: 'Khám sức khỏe tổng quát', dynamicFields: [] }), 450);
+      if (opts.signal) opts.signal.addEventListener('abort', () => { clearTimeout(t); const e = new Error('Đã hủy'); e.isCancelled = true; reject(e); });
+    });
+    AIService.generateComprehensiveReport = (imgs, m, opts = {}) => new Promise((resolve, reject) => {
+      const t = setTimeout(() => resolve('## Báo cáo trễ'), 450);
+      if (opts.signal) opts.signal.addEventListener('abort', () => { clearTimeout(t); const e = new Error('Đã hủy'); e.isCancelled = true; reject(e); });
+    });
+  });
+  await page.click('#btn-add-record');
+  await page.setInputFiles('#record-image-input', {
+    name: 'slow-scan.png', mimeType: 'image/png', buffer: Buffer.from(tinyPngBase64, 'base64'),
+  });
+  await page.waitForTimeout(150);
+  await page.click('#btn-scan-analyze');
+  await page.waitForTimeout(80);
+  const saveDisabledWhileScanning = await page.$eval('#btn-save-record', el => el.disabled);
+  check('Đang quét AI: khóa nút "Lưu Hồ Sơ" để tránh bấm lưu khi chưa đọc xong', saveDisabledWhileScanning);
+  // Bấm Quay lại đóng modal ngay giữa chừng
+  await page.click('#modal-record .close-modal');
+  await page.waitForTimeout(600); // chờ quá thời gian AI trễ trả về
+  const noZombiePopupAfterBack = await page.evaluate(() => {
+    const reportHidden = document.getElementById('modal-ai-report-editor').classList.contains('hidden');
+    const dateStillEmpty = document.getElementById('record-date').value === '';
+    const saveRestored = !document.getElementById('btn-save-record').disabled;
+    return reportHidden && dateStillEmpty && saveRestored;
+  });
+  check('Bấm Quay lại khi AI đang chạy: hủy hẳn phiên quét, không tự hiện báo cáo/điền ngầm sau khi thoát', noZombiePopupAfterBack);
+
+  // 2. Giả lập AI bị cắt giữa chừng (MAX_TOKENS) -> hiện cảnh báo CHƯA ĐẦY ĐỦ & hỏi xác nhận trước khi lưu
+  await page.evaluate(() => {
+    AIService.extractDataFromImage = async (imgs, opts = {}) => {
+      if (opts.metaOut) { opts.metaOut.truncated = false; opts.metaOut.finishReason = 'STOP'; }
+      return { date: '2026-08-08', hospital: 'BV Cắt Ngang', type: 'Khám sức khỏe tổng quát', disease: 'Test cắt ngang', dynamicFields: [] };
+    };
+    AIService.generateComprehensiveReport = async (imgs, m, opts = {}) => {
+      if (opts.metaOut) { opts.metaOut.truncated = true; opts.metaOut.finishReason = 'MAX_TOKENS'; }
+      return '## Báo cáo bị cắt giữa chừng...';
+    };
+  });
+  await page.click('#btn-add-record');
+  await page.setInputFiles('#record-image-input', {
+    name: 'truncated-scan.png', mimeType: 'image/png', buffer: Buffer.from(tinyPngBase64, 'base64'),
+  });
+  await page.waitForTimeout(150);
+  await page.click('#btn-scan-analyze');
+  await page.waitForTimeout(250);
+  const truncWarnings = await page.evaluate(() => {
+    const banner = document.getElementById('ocr-status-banner');
+    const preview = document.getElementById('report-preview-mode');
+    return {
+      bannerShowsWarning: !!banner && !banner.classList.contains('hidden') && banner.innerText.includes('CHƯA ĐẦY ĐỦ') && banner.innerText.includes('MAX_TOKENS'),
+      reportShowsWarning: !!preview && preview.innerText.includes('chưa đầy đủ') && preview.innerText.includes('MAX_TOKENS')
+    };
+  });
+  check('Kết quả AI bị cắt (MAX_TOKENS): hiện cảnh báo "CHƯA ĐẦY ĐỦ" trên form', truncWarnings.bannerShowsWarning);
+  check('Kết quả AI bị cắt (MAX_TOKENS): hiện cảnh báo ngay đầu Báo cáo đánh giá', truncWarnings.reportShowsWarning);
+  await page.click('#modal-ai-report-editor .close-modal');
+  await page.waitForTimeout(100);
+  // Bấm Lưu Hồ Sơ -> phải mở hộp thoại xác nhận trước khi cho lưu thiếu thông tin
+  await page.click('#btn-save-record');
+  await page.waitForTimeout(150);
+  const confirmOpenForIncomplete = await page.evaluate(() => {
+    const m = document.getElementById('modal-custom-confirm');
+    const txt = document.getElementById('custom-confirm-message')?.innerText || '';
+    return !!m && !m.classList.contains('hidden') && txt.includes('CHƯA ĐẦY ĐỦ');
+  });
+  check('Bấm Lưu khi kết quả AI chưa đầy đủ: bật hộp thoại cảnh báo xác nhận trước khi lưu', confirmOpenForIncomplete);
+  // Bấm Hủy bỏ trong hộp thoại xác nhận -> vẫn giữ nguyên form, chưa lưu
+  await page.click('#btn-custom-confirm-cancel');
+  await page.waitForTimeout(100);
+  const stayedInModal = await page.$eval('#modal-record', el => !el.classList.contains('hidden'));
+  check('Bấm Hủy bỏ ở cảnh báo chưa đầy đủ: giữ người dùng lại form để kiểm tra/quét lại', stayedInModal);
+  await page.click('#modal-record .close-modal');
+  await page.waitForTimeout(100);
+  // Khôi phục lại hàm gốc của AIService
+  await page.evaluate(() => {
+    AIService.extractDataFromImage = window._origExtractForTest;
+    AIService.generateComprehensiveReport = window._origReportForTest;
+    delete window._origExtractForTest;
+    delete window._origReportForTest;
+  });
 
   console.log('\n[Cuộn về đầu trang khi chuyển view / đổi tab / mở lại modal]');
   await page.evaluate(() => window.scrollTo(0, 300));

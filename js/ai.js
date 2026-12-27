@@ -31,18 +31,34 @@ const AIService = {
      * @param {RequestInit} options
      * @param {number} timeoutMs
      */
-    async _fetchWithTimeout(url, options = {}, timeoutMs = this.DEFAULT_TIMEOUT_MS) {
+    async _fetchWithTimeout(url, options = {}, timeoutMs = this.DEFAULT_TIMEOUT_MS, externalSignal = null) {
+        if (externalSignal && externalSignal.aborted) {
+            const ce = new Error('Đã hủy phân tích AI.');
+            ce.isCancelled = true;
+            throw ce;
+        }
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        let timedOut = false;
+        const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+        const onExternalAbort = () => controller.abort();
+        if (externalSignal) externalSignal.addEventListener('abort', onExternalAbort, { once: true });
         try {
             return await fetch(url, { ...options, signal: controller.signal });
         } catch (err) {
-            if (err.name === 'AbortError') {
-                throw new Error('Yêu cầu tới máy chủ AI đã hết thời gian chờ. Vui lòng kiểm tra kết nối mạng và thử lại.');
+            if (externalSignal && externalSignal.aborted) {
+                const ce = new Error('Đã hủy phân tích AI.');
+                ce.isCancelled = true;
+                throw ce;
+            }
+            if (err.name === 'AbortError' || timedOut) {
+                const te = new Error('Yêu cầu tới máy chủ AI đã hết thời gian chờ. Vui lòng kiểm tra kết nối mạng hoặc chia nhỏ số ảnh và thử lại.');
+                te.isTimeout = true;
+                throw te;
             }
             throw err;
         } finally {
             clearTimeout(timer);
+            if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
         }
     },
 
@@ -57,11 +73,11 @@ const AIService = {
      * @param {string} task - 'ocr' | 'assessment' | 'search' | 'trend' | 'chat'
      * @param {(ctx:{provider:string,model:string,apiKey:string,tier:string,usage:?object})=>Promise<string>} fn
      */
-    async _run(task, fn) {
+    async _run(task, fn, runOpts = {}) {
         try {
-            return await this._runInner(task, fn);
+            return await this._runInner(task, fn, runOpts);
         } catch (e) {
-            if (e && (e.isPaused || e.isCap || e.isKeyOff)) this._notifyUnavailable(task, e);
+            if (e && !e.isCancelled && (e.isPaused || e.isCap || e.isKeyOff)) this._notifyUnavailable(task, e);
             throw e;
         }
     },
@@ -165,7 +181,16 @@ const AIService = {
         else if (typeof showToast === 'function') showToast(`⚠️ ${spec.title}. ${e.message}`, 'error', 9000);
     },
 
-    async _runInner(task, fn) {
+    async _runInner(task, fn, runOpts = {}) {
+        const signal = runOpts.signal || null;
+        const checkCancelled = () => {
+            if (signal && signal.aborted) {
+                const ce = new Error('Đã hủy phân tích AI.');
+                ce.isCancelled = true;
+                throw ce;
+            }
+        };
+        checkCancelled();
         const plan = AIConfig.resolve(task);
         const p = plan.provider;
         const prov = AIConfig.PROVIDERS[p];
@@ -176,7 +201,7 @@ const AIService = {
         const rawPaid = all.some(k => k.paid);
         const modelLabel = AIConfig.modelLabel(p, plan.model);
         const taskDef = AIConfig.TASKS.find(t => t.id === task);
-        const mk = (tier, k) => ({ provider: p, model: plan.model, apiKey: k.key, keyId: k.id, tier, usage: null });
+        const mk = (tier, k) => ({ provider: p, model: plan.model, apiKey: k.key, keyId: k.id, tier, usage: null, signal, finishReason: null, truncated: false });
         let reason = 'model';
         let resetAt = null;
         let kind = null;
@@ -185,11 +210,13 @@ const AIService = {
             // Thử lần lượt các key MIỄN PHÍ còn hạn mức (mỗi key có hạn mức riêng); key nào hết thì chuyển key kế tiếp.
             let pool = AIConfig.freePool(p, plan.model);
             for (const k of pool.available) {
+                checkCancelled();
                 try {
                     const out = await fn(mk('free', k));
                     AIConfig.recordFreeUse(p, plan.model, Date.now(), k.id);
                     return out;
                 } catch (e) {
+                    if (e && e.isCancelled) throw e;
                     if (!(e && e.isQuota)) throw e;
                     AIConfig.markFreeExhausted(p, plan.model, e.quotaInfo, Date.now(), k.id);
                     console.warn(`[AI] Hết hạn mức miễn phí của ${prov.name} (${plan.model}, ${AIConfig.keyLabel(p, k.id)}).`);
@@ -221,15 +248,18 @@ const AIService = {
             taskLabel: taskDef ? taskDef.label : '',
             keyLabel: AIConfig.keyLabel(p, paidKeys[0].id) + (hint ? ` (${hint})` : '') + (paidKeys.length > 1 ? ` · còn ${paidKeys.length - 1} key trả phí dự phòng` : '')
         });
+        checkCancelled();
         // Thử lần lượt các key TRẢ PHÍ; key nào bị nhà cung cấp giới hạn thì chuyển key kế tiếp.
         let lastQuota = null;
         for (const k of paidKeys) {
+            checkCancelled();
             const ctx = mk('paid', k);
             try {
                 const text = await fn(ctx);
                 AIConfig.recordUsage(p, plan.model, ctx.usage);
                 return text;
             } catch (e) {
+                if (e && e.isCancelled) throw e;
                 if (e && e.isQuota) { lastQuota = e; continue; }
                 throw e;
             }
@@ -244,7 +274,7 @@ const AIService = {
      * @param {{temperature?:number,json?:boolean,images?:string[]|string|null}} [opts]
      */
     async route(task, prompt, opts = {}) {
-        const { temperature = 0.3, json = false, images = null } = opts;
+        const { temperature = 0.3, json = false, images = null, signal = null, metaOut = null } = opts;
         const hasImages = !!images && (!Array.isArray(images) || images.length > 0);
         return this._run(task, async (ctx) => {
             let text;
@@ -269,8 +299,14 @@ const AIService = {
                 const nImg = hasImages ? (Array.isArray(images) ? images.length : 1) : 0;
                 ctx.usage = { in: Math.ceil(prompt.length / 3) + nImg * 1500, out: Math.ceil(String(text || '').length / 3), estimated: true };
             }
+            if (metaOut && typeof metaOut === 'object') {
+                metaOut.provider = ctx.provider;
+                metaOut.model = ctx.model;
+                metaOut.finishReason = ctx.finishReason || 'STOP';
+                metaOut.truncated = !!ctx.truncated;
+            }
             return text;
-        });
+        }, { signal });
     },
 
     /** Gắn cờ lỗi "hết hạn mức" để _run biết cần chuyển sang API trả phí. */
@@ -328,12 +364,13 @@ const AIService = {
 
         const body = {
             contents: [{ role: "user", parts: parts }],
-            generationConfig: { temperature: temperature }
+            generationConfig: { temperature: temperature, maxOutputTokens: 16384 }
         };
         if (isJson) body.generationConfig.responseMimeType = "application/json";
 
         let attempts = 0;
         const maxAttempts = 2;
+        const signal = ctx ? ctx.signal : null;
 
         while (attempts < maxAttempts) {
             try {
@@ -341,7 +378,7 @@ const AIService = {
                     method: "POST",
                     headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
                     body: JSON.stringify(body)
-                });
+                }, this.DEFAULT_TIMEOUT_MS, signal);
 
                 const data = await response.json();
 
@@ -385,14 +422,27 @@ const AIService = {
                     };
                 }
                 if (data.candidates && data.candidates.length > 0) {
-                    return data.candidates[0].content.parts[0].text;
+                    const cand = data.candidates[0];
+                    const finishReason = cand.finishReason || 'STOP';
+                    const respParts = (cand.content && Array.isArray(cand.content.parts)) ? cand.content.parts : [];
+                    const visibleParts = respParts.filter(p => !p.thought && typeof p.text === 'string').map(p => p.text);
+                    const text = (visibleParts.length > 0 ? visibleParts : respParts.map(p => (typeof p.text === 'string' ? p.text : ''))).join('');
+                    if (ctx) {
+                        ctx.finishReason = finishReason;
+                        ctx.truncated = finishReason === 'MAX_TOKENS';
+                    }
+                    if (!text.trim()) {
+                        throw new Error(`AI không trả về nội dung (lý do dừng: ${finishReason}). Vui lòng thử lại.`);
+                    }
+                    return text;
                 } else {
                     throw new Error("Không nhận được phản hồi hợp lệ từ AI.");
                 }
             } catch (error) {
+                if (error && error.isCancelled) throw error;
                 const isOverloaded = error.message.includes("quá tải") || error.message.includes("high demand") || error.message.includes("503") || error.message.includes("overloaded");
                 attempts++;
-                if (isOverloaded && attempts < maxAttempts) {
+                if (isOverloaded && attempts < maxAttempts && !(signal && signal.aborted)) {
                     console.warn(`Gemini API overloaded. Retrying in 2 seconds... (Attempt ${attempts}/${maxAttempts})`);
                     await new Promise(r => setTimeout(r, 2000));
                 } else {
@@ -409,7 +459,7 @@ const AIService = {
             method: "POST",
             headers: { "Content-Type": "application/json", "Authorization": `Bearer ${ctx.apiKey}` },
             body: JSON.stringify(payload)
-        });
+        }, this.DEFAULT_TIMEOUT_MS, ctx ? ctx.signal : null);
         const data = await response.json();
         return { response, data, label };
     },
@@ -426,7 +476,13 @@ const AIService = {
             throw new Error(msg);
         }
         if (data.usage) ctx.usage = { in: data.usage.prompt_tokens || 0, out: data.usage.completion_tokens || 0 };
-        return data.choices[0].message.content;
+        const choice = data.choices && data.choices[0];
+        if (!choice || !choice.message) throw new Error(`Không nhận được phản hồi hợp lệ từ ${label}.`);
+        if (ctx) {
+            ctx.finishReason = choice.finish_reason || 'stop';
+            ctx.truncated = choice.finish_reason === 'length';
+        }
+        return choice.message.content;
     },
 
     async callOpenAI(prompt, temperature = 0.3, isJson = false, ctx) {
@@ -461,7 +517,7 @@ const AIService = {
                 temperature: temperature,
                 messages: [{ role: "user", content: prompt }]
             })
-        });
+        }, this.DEFAULT_TIMEOUT_MS, ctx ? ctx.signal : null);
         const data = await response.json();
         if (!response.ok) {
             const msg = data.error?.message || "Lỗi khi gọi Anthropic API.";
@@ -469,6 +525,10 @@ const AIService = {
             throw new Error(msg);
         }
         if (data.usage) ctx.usage = { in: data.usage.input_tokens || 0, out: data.usage.output_tokens || 0 };
+        if (ctx) {
+            ctx.finishReason = data.stop_reason || 'end_turn';
+            ctx.truncated = data.stop_reason === 'max_tokens';
+        }
         return data.content[0].text;
     },
 
@@ -510,7 +570,7 @@ const AIService = {
      * @param {string[]|string} base64Images - danh sách (hoặc 1) data URI base64 của ảnh/PDF
      * @returns {Promise<object>} object dữ liệu hồ sơ đã trích xuất
      */
-    async extractDataFromImage(base64Images) {
+    async extractDataFromImage(base64Images, opts = {}) {
         const prompt = `Bạn là một trợ lý y tế chuyên nghiệp. Hãy đọc toàn bộ các hình ảnh đính kèm (phiếu kết quả xét nghiệm, hồ sơ khám bệnh, sổ tiêm chủng, đơn thuốc, phim X-quang, v.v.) và tổng hợp trích xuất các thông tin sau. Nếu có nhiều ảnh, hãy kết hợp thông tin một cách logic.
 TUYỆT ĐỐI CHỈ TRẢ VỀ JSON, KHÔNG THÊM BẤT KỲ ĐOẠN VĂN BẢN HAY LỜI CHÀO NÀO KHÁC. Trích xuất dữ liệu thành cấu trúc JSON nghiêm ngặt với các key sau:
 - "date": Ngày khám/tiêm chủng (định dạng YYYY-MM-DD). Nếu không có, hãy để chuỗi rỗng "".
@@ -535,7 +595,8 @@ Nếu bất kỳ thông tin nào không thể tìm thấy trong ảnh, hãy đ�
         // temperature = 0: đây là tác vụ trích xuất/phân loại dữ liệu (không phải viết văn), nên
         // ưu tiên tuyệt đối tính nhất quán — cùng 1 ảnh đọc nhiều lần nên ra cùng 1 kết quả, thay
         // vì "sáng tạo" ra các cách diễn đạt/phân loại khác nhau mỗi lần gọi.
-        const result = await this.route('ocr', prompt, { temperature: 0, json: true, images: base64Images });
+        const meta = (opts && opts.metaOut && typeof opts.metaOut === 'object') ? opts.metaOut : {};
+        const result = await this.route('ocr', prompt, { temperature: 0, json: true, images: base64Images, signal: opts.signal || null, metaOut: meta });
         try {
             let cleanResult = result.trim();
             // Try parsing directly first
@@ -574,12 +635,17 @@ Nếu bất kỳ thông tin nào không thể tìm thấy trong ảnh, hãy đ�
             }
         } catch (e) {
             console.error("Lỗi parse JSON từ AI:", result);
+            if (meta.truncated) {
+                const te = new Error("Kết quả AI bị cắt giữa chừng do hồ sơ quá dài (vượt giới hạn độ dài phản hồi), dữ liệu không đầy đủ. Hãy thử chia nhỏ số ảnh và quét lại.");
+                te.isTruncated = true;
+                throw te;
+            }
             throw new Error("Không thể trích xuất dữ liệu. AI trả về định dạng không đúng. Chi tiết: " + result.substring(0, 100));
         }
     },
 
     // 1.5. Khám Tổng Quát / Đa chuyên khoa (Comprehensive Report)
-    async generateComprehensiveReport(base64Files, overrideModel = null) {
+    async generateComprehensiveReport(base64Files, overrideModel = null, opts = {}) {
         const prompt = `Bạn là một hội đồng y khoa bác sĩ chuyên gia. Dưới đây là kết quả khám bệnh (dưới dạng ảnh hoặc tài liệu PDF) của một bệnh nhân. Đặc biệt lưu ý nếu đây là đợt Khám tổng quát, sẽ có rất nhiều hạng mục xét nghiệm và kiểm tra khác nhau.
 Nhiệm vụ của bạn là: Hãy đọc CẨN THẬN TOÀN BỘ các file/hình ảnh đính kèm (không bỏ sót bất kỳ trang nào) và phân tích, đánh giá kết quả theo từng hạng mục xét nghiệm/chuyên khoa một cách chi tiết, rõ ràng nhất để tạo thành một "Báo cáo Đánh giá Sức khỏe Toàn diện".
 
@@ -598,7 +664,8 @@ Chú ý: Trình bày nội dung cực kỳ chuyên nghiệp, dễ hiểu cho b�
 
         // overrideModel được giữ lại để tương thích cũ; nhà cung cấp/mô hình thực tế do Cài đặt AI (tác vụ "Quét thông minh") quyết định.
         // temperature thấp (0.1): báo cáo tổng hợp SỐ LIỆU y khoa cần nhất quán/trung thực với dữ liệu gốc.
-        const result = await this.route('ocr', prompt, { temperature: 0.1, images: base64Files });
+        const meta = (opts && opts.metaOut && typeof opts.metaOut === 'object') ? opts.metaOut : {};
+        const result = await this.route('ocr', prompt, { temperature: 0.1, images: base64Files, signal: opts.signal || null, metaOut: meta });
         // Clean markdown block wrapper if AI mistakenly wraps standard text in ```markdown
         let cleanResult = result.trim();
         if (cleanResult.startsWith("```")) {

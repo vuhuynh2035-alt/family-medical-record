@@ -2206,6 +2206,7 @@ function setupEventListeners() {
             document.getElementById('btn-view-ai-report').classList.add('hidden');
         }
         document.getElementById('btn-delete-record-modal').classList.add('hidden');
+        if (typeof window.resetRecordAiScanState === 'function') window.resetRecordAiScanState();
         
         openModal('modal-record');
     });
@@ -2213,6 +2214,15 @@ function setupEventListeners() {
     // Save Record
     document.getElementById('form-record').addEventListener('submit', async (e) => {
         e.preventDefault();
+
+        if (typeof window.isAiScanRunning === 'function' && window.isAiScanRunning()) {
+            showToast('AI đang phân tích hồ sơ, vui lòng đợi hoàn tất hoặc bấm "Hủy" trước khi lưu.', 'error');
+            return;
+        }
+        if (typeof window.confirmIncompleteAiBeforeSave === 'function') {
+            const okToSave = await window.confirmIncompleteAiBeforeSave();
+            if (!okToSave) return;
+        }
         
         // Save images to ImageStore
         const imgElements = document.querySelectorAll('#ocr-preview-container img');
@@ -2266,6 +2276,7 @@ function setupEventListeners() {
         recordData.dynamicFields = dynamicFields;
         
         DataManager.saveRecord(currentMemberId, recordData);
+        if (typeof window.resetRecordAiScanState === 'function') window.resetRecordAiScanState();
         closeModal('modal-record');
         reloadRecordsAndStats();
 
@@ -2372,6 +2383,7 @@ function setupEventListeners() {
                 
                     document.getElementById('btn-delete-record-modal').classList.remove('hidden');
                     document.getElementById('btn-delete-record-modal').dataset.id = record.id;
+                    if (typeof window.resetRecordAiScanState === 'function') window.resetRecordAiScanState();
                     
                     openModal('modal-record');
                 }
@@ -2592,12 +2604,167 @@ function setupEventListeners() {
         });
     }
 
-    // Điền form & Tạo báo cáo đánh giá (1 nút duy nhất, gộp từ 2 nút cũ "Điền form" và
-    // "Kết luận"). Bấm 1 lần sẽ chạy đồng thời 2 lệnh gọi AI độc lập trên cùng bộ ảnh đã chọn:
-    // (1) trích xuất dữ liệu để tự động điền vào form, và (2) tạo báo cáo đánh giá tổng hợp.
-    // Dùng Promise.allSettled thay vì Promise.all để nếu 1 trong 2 lệnh gọi AI bị lỗi (hết
-    // quota, mạng chập chờn...) thì lệnh còn lại vẫn được xử lý và hiển thị kết quả bình
-    // thường, thay vì mất trắng cả hai chỉ vì một lệnh lỗi.
+    // =========================================================================
+    // TRẠNG THÁI & ĐIỀU KHIỂN QUÉT AI HỒ SƠ (tuần tự 2 bước, cho phép hủy, kiểm tra đủ/thiếu)
+    // =========================================================================
+    const activeAiScan = { id: 0, controller: null, running: false, interval: null, hideTimer: null };
+    let recordAiScanStatus = {
+        state: 'idle', // 'idle' | 'running' | 'complete' | 'partial' | 'truncated' | 'error' | 'cancelled'
+        autofillOk: false,
+        reportOk: false,
+        autofillTruncated: false,
+        reportTruncated: false,
+        autofillError: '',
+        reportError: ''
+    };
+
+    const setRecordSaveButtonBusy = (busy) => {
+        const saveBtn = document.getElementById('btn-save-record');
+        if (!saveBtn) return;
+        saveBtn.disabled = !!busy;
+        saveBtn.innerText = busy ? 'Đang chờ AI đọc...' : 'Lưu Hồ Sơ';
+    };
+
+    const renderOcrStatusBanner = () => {
+        const banner = document.getElementById('ocr-status-banner');
+        if (!banner) return;
+        const st = recordAiScanStatus;
+        if (st.state === 'idle' || st.state === 'running') {
+            banner.classList.add('hidden');
+            banner.innerHTML = '';
+            return;
+        }
+        const esc = (s) => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        banner.classList.remove('hidden');
+
+        const step1Line = st.autofillOk
+            ? (st.autofillTruncated
+                ? '⚠️ <b>Bước 1 (Điền thông tin hồ sơ):</b> Bị AI cắt giữa chừng (MAX_TOKENS) — dữ liệu có thể còn thiếu.'
+                : '✅ <b>Bước 1 (Điền thông tin hồ sơ):</b> Hoàn tất.')
+            : `❌ <b>Bước 1 (Điền thông tin hồ sơ):</b> Chưa hoàn tất${st.autofillError ? ' — ' + esc(st.autofillError) : ''}.`;
+
+        const step2Line = st.reportOk
+            ? (st.reportTruncated
+                ? '⚠️ <b>Bước 2 (Báo cáo đánh giá AI):</b> Bị AI cắt giữa chừng (MAX_TOKENS) — có thể thiếu đoạn cuối.'
+                : '✅ <b>Bước 2 (Báo cáo đánh giá AI):</b> Hoàn tất.')
+            : `❌ <b>Bước 2 (Báo cáo đánh giá AI):</b> Chưa hoàn tất${st.reportError ? ' — ' + esc(st.reportError) : ''}.`;
+
+        if (st.state === 'complete') {
+            banner.style.background = 'rgba(16, 185, 129, 0.1)';
+            banner.style.border = '1px solid rgba(16, 185, 129, 0.4)';
+            banner.style.color = '#065f46';
+            banner.innerHTML = `
+                <div style="font-weight: 700; margin-bottom: 4px;">✅ AI đã đọc và hoàn tất đầy đủ (2/2)</div>
+                <div style="font-size: 12.5px;">${step1Line}<br>${step2Line}</div>
+                <div style="font-size: 12px; opacity: 0.85; margin-top: 4px;">Bạn có thể kiểm tra lại các mục rồi bấm <b>Lưu Hồ Sơ</b>.</div>
+            `;
+        } else if (st.state === 'partial' || st.state === 'truncated') {
+            banner.style.background = 'rgba(245, 158, 11, 0.12)';
+            banner.style.border = '1px solid rgba(245, 158, 11, 0.55)';
+            banner.style.color = '#92400e';
+            banner.innerHTML = `
+                <div style="font-weight: 700; margin-bottom: 4px;">⚠️ Kết quả AI CHƯA ĐẦY ĐỦ — cần kiểm tra kỹ trước khi lưu!</div>
+                <div style="font-size: 12.5px;">${step1Line}<br>${step2Line}</div>
+                <div style="margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap;">
+                    <button type="button" id="btn-retry-ai-scan" class="secondary-btn neumorphic-btn" style="padding: 5px 12px; font-size: 12px; font-weight: 600; color: #b45309; border: 1px solid rgba(180,83,9,0.35);">↻ Thử quét lại</button>
+                </div>
+            `;
+        } else if (st.state === 'error') {
+            banner.style.background = 'rgba(239, 68, 68, 0.1)';
+            banner.style.border = '1px solid rgba(239, 68, 68, 0.45)';
+            banner.style.color = '#991b1b';
+            banner.innerHTML = `
+                <div style="font-weight: 700; margin-bottom: 4px;">❌ Phân tích AI thất bại (chưa lấy được dữ liệu)</div>
+                <div style="font-size: 12.5px;">${step1Line}<br>${step2Line}</div>
+                <div style="margin-top: 8px;">
+                    <button type="button" id="btn-retry-ai-scan" class="secondary-btn neumorphic-btn" style="padding: 5px 12px; font-size: 12px; font-weight: 600; color: #b91c1c; border: 1px solid rgba(185,28,28,0.35);">↻ Thử lại</button>
+                </div>
+            `;
+        } else if (st.state === 'cancelled') {
+            banner.style.background = 'rgba(100, 116, 139, 0.1)';
+            banner.style.border = '1px solid rgba(100, 116, 139, 0.35)';
+            banner.style.color = '#334155';
+            banner.innerHTML = `
+                <div style="font-weight: 700; margin-bottom: 4px;">⏹ Đã hủy phân tích AI</div>
+                <div style="font-size: 12.5px;">${st.autofillOk ? 'Bước 1 đã kịp điền một phần thông tin vào form, nhưng Bước 2 (Báo cáo) đã bị hủy. Vui lòng kiểm tra kỹ trước khi lưu.' : 'Chưa có dữ liệu AI nào được áp dụng.'}</div>
+            `;
+        }
+        banner.querySelector('#btn-retry-ai-scan')?.addEventListener('click', () => {
+            document.getElementById('btn-scan-analyze')?.click();
+        });
+    };
+
+    window.isAiScanRunning = () => !!activeAiScan.running;
+
+    window.cancelActiveAiScan = (silent = false) => {
+        const wasRunning = activeAiScan.running;
+        activeAiScan.id += 1; // vô hiệu hóa mọi callback/promise cũ đang chạy nền
+        if (activeAiScan.interval) { clearInterval(activeAiScan.interval); activeAiScan.interval = null; }
+        if (activeAiScan.hideTimer) { clearTimeout(activeAiScan.hideTimer); activeAiScan.hideTimer = null; }
+        if (activeAiScan.controller) {
+            try { activeAiScan.controller.abort(); } catch (err) {}
+            activeAiScan.controller = null;
+        }
+        activeAiScan.running = false;
+
+        const loading = document.getElementById('ocr-loading');
+        if (loading) loading.classList.add('hidden');
+        const btn = document.getElementById('btn-scan-analyze');
+        if (btn) {
+            const hasImgs = document.querySelectorAll('#ocr-preview-container img').length > 0;
+            btn.disabled = !hasImgs;
+        }
+        setRecordSaveButtonBusy(false);
+
+        if (wasRunning && !silent) {
+            recordAiScanStatus.state = recordAiScanStatus.autofillOk ? 'partial' : 'cancelled';
+            if (recordAiScanStatus.autofillOk && !recordAiScanStatus.reportOk) {
+                recordAiScanStatus.reportError = 'Bạn đã hủy trước khi AI tạo xong báo cáo';
+            }
+            renderOcrStatusBanner();
+            showToast('Đã hủy quá trình phân tích AI.');
+        }
+    };
+
+    window.resetRecordAiScanState = () => {
+        window.cancelActiveAiScan(true);
+        recordAiScanStatus = {
+            state: 'idle',
+            autofillOk: false,
+            reportOk: false,
+            autofillTruncated: false,
+            reportTruncated: false,
+            autofillError: '',
+            reportError: ''
+        };
+        renderOcrStatusBanner();
+    };
+
+    window.confirmIncompleteAiBeforeSave = async () => {
+        const st = recordAiScanStatus;
+        if (st.state !== 'partial' && st.state !== 'truncated') return true;
+        const missing = [];
+        if (!st.autofillOk) missing.push('• Thông tin form chưa được AI điền tự động (bị lỗi)');
+        else if (st.autofillTruncated) missing.push('• Thông tin AI trích xuất bị cắt giữa chừng (MAX_TOKENS)');
+        if (!st.reportOk) missing.push('• Chưa tạo được Báo cáo Đánh giá AI');
+        else if (st.reportTruncated) missing.push('• Báo cáo Đánh giá AI bị cắt giữa chừng (có thể thiếu phần cuối)');
+        const detail = missing.length ? '\n' + missing.join('\n') : '';
+        return await window.showConfirm(
+            'Kết quả đọc AI lần này CHƯA ĐẦY ĐỦ:' + detail + '\n\nNếu lưu ngay, hồ sơ có thể bị thiếu thông tin. Bạn vẫn muốn lưu hồ sơ này chứ?'
+        );
+    };
+
+    document.getElementById('btn-cancel-ai-scan')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        window.cancelActiveAiScan(false);
+    });
+
+    // Điền form & Tạo báo cáo đánh giá (1 nút duy nhất, chạy TUẦN TỰ 2 bước rõ ràng):
+    //   Bước 1: Trích xuất JSON và điền ngay vào form (nhanh, thấy kết quả ngay, không phải đợi báo cáo).
+    //   Bước 2: Tạo báo cáo đánh giá chi tiết (chỉ chạy khi bước 1 không dính lỗi hệ thống/hết hạn mức/timeout).
+    // Chạy tuần tự giúp: (a) không tải 2 lần ảnh cùng lúc gây nghẽn mạng di động, (b) tránh dính
+    // giới hạn đồng thời / RPM trên key miễn phí, (c) tiến trình hiển thị trung thực từng bước +
+    // có nút Hủy, và (d) tự động hủy nếu người dùng bấm Quay lại đóng modal.
     document.getElementById('btn-scan-analyze').addEventListener('click', async (e) => {
         e.preventDefault();
         const checkedImgs = Array.from(document.querySelectorAll('#ocr-preview-container > div')).filter(div => {
@@ -2618,36 +2785,78 @@ function setupEventListeners() {
             return;
         }
 
+        // Hủy bất kỳ phiên quét nào còn sót lại trước khi bắt đầu phiên mới
+        window.cancelActiveAiScan(true);
+
         const base64Images = checkedImgs;
         const btn = document.getElementById('btn-scan-analyze');
         const loading = document.getElementById('ocr-loading');
         const loadingText = document.getElementById('ocr-loading-text');
         const loadingPercent = document.getElementById('ocr-loading-percent');
         const loadingBar = document.getElementById('ocr-loading-bar');
+        const loadingSubtext = document.getElementById('ocr-loading-subtext');
+
+        const scanId = ++activeAiScan.id;
+        const controller = new AbortController();
+        activeAiScan.controller = controller;
+        activeAiScan.running = true;
+
+        recordAiScanStatus = {
+            state: 'running',
+            autofillOk: false,
+            reportOk: false,
+            autofillTruncated: false,
+            reportTruncated: false,
+            autofillError: '',
+            reportError: ''
+        };
+        renderOcrStatusBanner();
 
         btn.disabled = true;
+        setRecordSaveButtonBusy(true);
         loading.classList.remove('hidden');
-        loadingBar.style.width = '0%';
-        loadingPercent.innerText = '0%';
-        loadingText.innerText = `Đang phân tích ảnh: vừa điền form vừa tạo báo cáo đánh giá...`;
+        loadingBar.style.width = '5%';
+        loadingPercent.innerText = '5%';
+        loadingText.innerText = 'Bước 1/2: Đang đọc ảnh & trích xuất thông tin hồ sơ... (0s)';
+        if (loadingSubtext) loadingSubtext.innerText = `Đang gửi ${base64Images.length} ảnh/trang tới AI...`;
 
-        let progress = 0;
-        const progressInterval = setInterval(() => {
-            if (progress < 90) {
-                progress += Math.random() * 6;
-                if (progress > 90) progress = 90;
-                loadingBar.style.width = progress + '%';
-                loadingPercent.innerText = Math.round(progress) + '%';
+        const isStale = () => scanId !== activeAiScan.id || controller.signal.aborted || document.getElementById('modal-record').classList.contains('hidden');
+
+        const startedAt = Date.now();
+        let stage = 1;
+        let progress = 5;
+        activeAiScan.interval = setInterval(() => {
+            if (isStale()) return;
+            const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+            if (stage === 1) {
+                if (progress < 45) progress = Math.min(45, progress + 2.5);
+                loadingText.innerText = `Bước 1/2: Đang đọc ảnh & trích xuất thông tin hồ sơ... (${elapsedSec}s)`;
+            } else {
+                if (progress < 95) progress = Math.min(95, progress + 1.8);
+                loadingText.innerText = `Bước 2/2: Đã điền form xong! Đang tạo Báo cáo Đánh giá... (${elapsedSec}s)`;
             }
-        }, 600);
+            loadingBar.style.width = Math.round(progress) + '%';
+            loadingPercent.innerText = Math.round(progress) + '%';
+            if (loadingSubtext) {
+                if (elapsedSec >= 35) {
+                    loadingSubtext.innerText = 'Hồ sơ có nhiều ảnh/chữ nên AI đang xử lý kỹ hơn. Bạn có thể đợi thêm hoặc bấm "Hủy".';
+                } else if (stage === 2) {
+                    loadingSubtext.innerText = 'Thông tin cơ bản đã được điền vào form bên dưới. Đang viết báo cáo chi tiết...';
+                }
+            }
+        }, 500);
 
-        const openReportViewer = (reportMarkdown) => {
+        const openReportViewer = (reportMarkdown, isTruncated = false) => {
+            if (isStale()) return;
             document.getElementById('record-comprehensive-report-data').value = reportMarkdown;
             document.getElementById('btn-view-ai-report').classList.remove('hidden');
             const preview = document.getElementById('report-preview-mode');
             const editor = document.getElementById('report-edit-mode');
-            preview.innerHTML = UI.renderMarkdown(reportMarkdown);
-            
+            const truncBanner = isTruncated
+                ? '<div style="margin-bottom: 14px; padding: 12px 14px; border-radius: 10px; background: #fffbeb; border: 1px solid #f59e0b; color: #92400e; font-size: 13px; line-height: 1.5;"><b>⚠️ Cảnh báo: Báo cáo có thể chưa đầy đủ!</b><br>Phản hồi AI đã chạm giới hạn độ dài (MAX_TOKENS) nên bị cắt giữa chừng. Vui lòng kiểm tra kỹ phần cuối hoặc chia nhỏ số ảnh để quét lại.</div>'
+                : '';
+            preview.innerHTML = truncBanner + UI.renderMarkdown(reportMarkdown);
+
             // Nút "Nghe phần này" cho từng tiêu đề (xem attachSectionTtsButtons)
             attachSectionTtsButtons(preview, 'section', preview);
             editor.value = reportMarkdown;
@@ -2657,16 +2866,7 @@ function setupEventListeners() {
             openModal('modal-ai-report-editor');
         };
 
-        const [autofillResult, reportResult] = await Promise.allSettled([
-            AIService.extractDataFromImage(base64Images),
-            AIService.generateComprehensiveReport(base64Images, 'gemini')
-        ]);
-
-        clearInterval(progressInterval);
-
-        let autofillOk = false;
-        if (autofillResult.status === 'fulfilled') {
-            const data = autofillResult.value;
+        const fillFormFromExtractedData = (data) => {
             if (data.date) document.getElementById('record-date').value = data.date;
             if (data.hospital) document.getElementById('record-hospital').value = data.hospital;
             if (data.doctor) document.getElementById('record-doctor').value = data.doctor;
@@ -2675,9 +2875,7 @@ function setupEventListeners() {
             if (data.disease) document.getElementById('record-disease').value = data.disease;
             if (data.treatment) document.getElementById('record-treatment').value = data.treatment;
             if (data.cost !== undefined) document.getElementById('record-cost').value = data.cost;
-            if (data.type) {
-                document.getElementById('record-type').value = data.type;
-            }
+            if (data.type) document.getElementById('record-type').value = data.type;
             if (data.bp) document.getElementById('record-bp').value = data.bp;
             if (data.hr) document.getElementById('record-hr').value = data.hr;
             if (data.temp) document.getElementById('record-temp').value = data.temp;
@@ -2692,49 +2890,113 @@ function setupEventListeners() {
                     addDynamicFieldRow(f.key, f.value, f.isAbnormal);
                 });
             }
-            
-            
+        };
 
+        // --- BƯỚC 1: Trích xuất JSON & điền ngay vào form ---
+        const autofillMeta = {};
+        let autofillOk = false;
+        let autofillFatal = false;
+        let autofillErrorMsg = '';
+        try {
+            const data = await AIService.extractDataFromImage(base64Images, { signal: controller.signal, metaOut: autofillMeta });
+            if (isStale()) return;
+            fillFormFromExtractedData(data);
             autofillOk = true;
-        } else {
-            console.error("Lỗi khi điền form từ ảnh:", autofillResult.reason);
+            recordAiScanStatus.autofillOk = true;
+            recordAiScanStatus.autofillTruncated = !!autofillMeta.truncated;
+        } catch (err) {
+            if ((err && err.isCancelled) || isStale()) return;
+            console.error("Lỗi khi điền form từ ảnh:", err);
+            autofillErrorMsg = (err && err.message) || 'Lỗi không xác định';
+            recordAiScanStatus.autofillError = autofillErrorMsg;
+            // Nếu lỗi do hết hạn mức / khóa key / người dùng từ chối trả phí / quá thời gian chờ / không tìm thấy model:
+            // dừng ngay để không bắt người dùng chờ thêm 2 phút vô ích ở Bước 2!
+            autofillFatal = !!(err && (err.isQuota || err.isPaused || err.isCap || err.isKeyOff || err.isDeclined || err.isTimeout));
         }
 
+        if (isStale()) return;
+
+        // --- BƯỚC 2: Tạo báo cáo đánh giá tổng hợp ---
+        const reportMeta = {};
         let reportOk = false;
         let reportMarkdown = '';
-        if (reportResult.status === 'fulfilled') {
-            reportMarkdown = reportResult.value;
-            reportOk = true;
+        let reportErrorMsg = '';
+
+        if (!autofillFatal) {
+            stage = 2;
+            progress = Math.max(progress, 50);
+            loadingBar.style.width = Math.round(progress) + '%';
+            loadingPercent.innerText = Math.round(progress) + '%';
+            const elapsedNow = Math.floor((Date.now() - startedAt) / 1000);
+            loadingText.innerText = autofillOk
+                ? `Bước 2/2: Đã điền form xong! Đang tạo Báo cáo Đánh giá... (${elapsedNow}s)`
+                : `Bước 2/2: Đang thử tạo Báo cáo Đánh giá... (${elapsedNow}s)`;
+            if (loadingSubtext && autofillOk) {
+                loadingSubtext.innerText = 'Thông tin cơ bản đã được điền vào form bên dưới. Đang viết báo cáo chi tiết...';
+            }
+
+            try {
+                reportMarkdown = await AIService.generateComprehensiveReport(base64Images, 'gemini', { signal: controller.signal, metaOut: reportMeta });
+                if (isStale()) return;
+                reportOk = true;
+                recordAiScanStatus.reportOk = true;
+                recordAiScanStatus.reportTruncated = !!reportMeta.truncated;
+            } catch (err) {
+                if ((err && err.isCancelled) || isStale()) return;
+                console.error("Lỗi khi tạo báo cáo đánh giá:", err);
+                reportErrorMsg = (err && err.message) || 'Lỗi không xác định';
+                recordAiScanStatus.reportError = reportErrorMsg;
+            }
         } else {
-            console.error("Lỗi khi tạo báo cáo đánh giá:", reportResult.reason);
+            reportErrorMsg = 'Đã dừng do Bước 1 gặp lỗi hệ thống/hạn mức';
+            recordAiScanStatus.reportError = reportErrorMsg;
         }
 
-        loadingBar.style.width = '100%';
-        loadingPercent.innerText = '100%';
+        if (isStale()) return;
 
-        if (autofillOk && reportOk) {
-            loadingText.innerText = 'Hoàn tất: đã điền form & tạo báo cáo!';
-            showToast("Đã điền form và tạo báo cáo đánh giá thành công!");
-            openReportViewer(reportMarkdown);
-        } else if (autofillOk && !reportOk) {
-            loadingText.innerText = 'Đã điền form, nhưng tạo báo cáo thất bại';
-            const msg = (reportResult.reason && reportResult.reason.message) || 'Lỗi không xác định';
-            showToast("Đã điền thông tin form, nhưng tạo báo cáo đánh giá bị lỗi: " + msg, 'error');
-        } else if (!autofillOk && reportOk) {
-            loadingText.innerText = 'Đã tạo báo cáo, nhưng điền form thất bại';
-            const msg = (autofillResult.reason && autofillResult.reason.message) || 'Lỗi không xác định';
-            showToast("Đã tạo báo cáo đánh giá, nhưng điền thông tin form bị lỗi: " + msg, 'error');
-            openReportViewer(reportMarkdown);
-        } else {
-            loadingBar.style.width = '0%';
-            loadingPercent.innerText = 'Lỗi';
-            loadingText.innerText = 'Phân tích thất bại';
-            const errMsg = (autofillResult.reason && autofillResult.reason.message) || (reportResult.reason && reportResult.reason.message) || 'Lỗi không xác định';
-            alert("Lỗi khi phân tích ảnh: " + errMsg);
-        }
-
+        // --- HOÀN TẤT PHIÊN QUÉT ---
+        if (activeAiScan.interval) { clearInterval(activeAiScan.interval); activeAiScan.interval = null; }
+        activeAiScan.controller = null;
+        activeAiScan.running = false;
         btn.disabled = false;
-        setTimeout(() => { loading.classList.add('hidden'); }, 3000);
+        setRecordSaveButtonBusy(false);
+
+        const anyTruncated = recordAiScanStatus.autofillTruncated || recordAiScanStatus.reportTruncated;
+
+        if (autofillOk && reportOk && !anyTruncated) {
+            recordAiScanStatus.state = 'complete';
+            loadingBar.style.width = '100%';
+            loadingPercent.innerText = '100%';
+            loadingText.innerText = 'Hoàn tất: đã điền form & tạo báo cáo đầy đủ!';
+            if (loadingSubtext) loadingSubtext.innerText = '';
+            renderOcrStatusBanner();
+            showToast("Đã điền form và tạo báo cáo đánh giá đầy đủ thành công!");
+            openReportViewer(reportMarkdown, false);
+            activeAiScan.hideTimer = setTimeout(() => { loading.classList.add('hidden'); }, 1500);
+        } else if (autofillOk && reportOk && anyTruncated) {
+            recordAiScanStatus.state = 'truncated';
+            loading.classList.add('hidden');
+            renderOcrStatusBanner();
+            showToast("⚠️ AI đã trả kết quả nhưng bị cắt giữa chừng do quá dài. Vui lòng kiểm tra kỹ trước khi lưu!", 'error', 7000);
+            openReportViewer(reportMarkdown, recordAiScanStatus.reportTruncated);
+        } else if (autofillOk && !reportOk) {
+            recordAiScanStatus.state = 'partial';
+            loading.classList.add('hidden');
+            renderOcrStatusBanner();
+            showToast("⚠️ Đã điền form, nhưng chưa tạo được Báo cáo Đánh giá: " + reportErrorMsg, 'error', 7000);
+        } else if (!autofillOk && reportOk) {
+            recordAiScanStatus.state = 'partial';
+            loading.classList.add('hidden');
+            renderOcrStatusBanner();
+            showToast("⚠️ Đã tạo báo cáo, nhưng điền thông tin form bị lỗi: " + autofillErrorMsg, 'error', 7000);
+            openReportViewer(reportMarkdown, recordAiScanStatus.reportTruncated);
+        } else {
+            recordAiScanStatus.state = 'error';
+            loading.classList.add('hidden');
+            renderOcrStatusBanner();
+            const errMsg = autofillErrorMsg || reportErrorMsg || 'Lỗi không xác định';
+            showToast("❌ Phân tích ảnh thất bại: " + errMsg, 'error', 8000);
+        }
     });
 
     async function getPdfOpt(element, filename) {
@@ -3612,6 +3874,9 @@ function openModal(modalId) {
 function closeModal(modalId) {
     const modal = document.getElementById(modalId);
     if (modal) modal.classList.add('hidden');
+    if (modalId === 'modal-record' && typeof window.cancelActiveAiScan === 'function') {
+        window.cancelActiveAiScan(true);
+    }
     if (modalId === 'modal-alarm') {
         stopLoudBell();
         setTimeout(processAlarmQueue, 400); // còn báo thức khác đang chờ thì hiện tiếp
