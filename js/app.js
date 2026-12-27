@@ -2513,7 +2513,7 @@ function setupEventListeners() {
                         await new Promise(r => setTimeout(r, 50));
                         
                         const page = await pdf.getPage(pageNum);
-                        const viewport = page.getViewport({ scale: 1.5 });
+                        const viewport = page.getViewport({ scale: 1.35 });
                         const canvas = document.createElement('canvas');
                         const context = canvas.getContext('2d');
                         canvas.height = viewport.height;
@@ -2521,7 +2521,7 @@ function setupEventListeners() {
                         
                         await page.render({ canvasContext: context, viewport: viewport }).promise;
                         
-                        const base64 = canvas.toDataURL('image/jpeg', 0.8);
+                        const base64 = canvas.toDataURL('image/jpeg', 0.75);
                         addImageToPreview(base64);
                     }
                 } else {

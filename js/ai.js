@@ -31,7 +31,7 @@ const AIService = {
      * @param {RequestInit} options
      * @param {number} timeoutMs
      */
-    async _fetchWithTimeout(url, options = {}, timeoutMs = this.DEFAULT_TIMEOUT_MS, externalSignal = null) {
+    async _fetchWithTimeout(url, options = {}, timeoutMs = this.DEFAULT_TIMEOUT_MS, externalSignal = null, label = '') {
         if (externalSignal && externalSignal.aborted) {
             const ce = new Error('Đã hủy phân tích AI.');
             ce.isCancelled = true;
@@ -51,7 +51,9 @@ const AIService = {
                 throw ce;
             }
             if (err.name === 'AbortError' || timedOut) {
-                const te = new Error('Yêu cầu tới máy chủ AI đã hết thời gian chờ. Vui lòng kiểm tra kết nối mạng hoặc chia nhỏ số ảnh và thử lại.');
+                const sec = Math.round(timeoutMs / 1000);
+                const who = label ? ` (${label})` : '';
+                const te = new Error(`Yêu cầu tới máy chủ AI${who} đã hết thời gian chờ sau ${sec} giây. Có thể mạng/VPN đang chậm hoặc hồ sơ có trang phụ lục quá dài — hãy bỏ tick các trang phụ lục không cần thiết rồi bấm "Thử lại".`);
                 te.isTimeout = true;
                 throw te;
             }
@@ -366,11 +368,18 @@ const AIService = {
             contents: [{ role: "user", parts: parts }],
             generationConfig: { temperature: temperature, maxOutputTokens: 16384 }
         };
-        if (isJson) body.generationConfig.responseMimeType = "application/json";
+        if (isJson) {
+            body.generationConfig.responseMimeType = "application/json";
+            // Tác vụ trích xuất JSON (OCR) không cần suy luận dài: tắt thinking trên các model Flash để tăng tốc 3-5 lần và tránh timeout.
+            if (/flash/i.test(model)) {
+                body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+            }
+        }
 
         let attempts = 0;
         const maxAttempts = 2;
         const signal = ctx ? ctx.signal : null;
+        let retriedWithoutThinking = false;
 
         while (attempts < maxAttempts) {
             try {
@@ -378,12 +387,18 @@ const AIService = {
                     method: "POST",
                     headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
                     body: JSON.stringify(body)
-                }, this.DEFAULT_TIMEOUT_MS, signal);
+                }, this.DEFAULT_TIMEOUT_MS, signal, `Gemini · ${model}`);
 
                 const data = await response.json();
 
                 if (!response.ok) {
                     const apiMsg = data.error?.message || "Lỗi khi gọi Google Gemini API.";
+                    // Một số model Gemini không hỗ trợ thinkingBudget: 0 -> tự bỏ tham số này và gọi lại ngay
+                    if (response.status === 400 && body.generationConfig.thinkingConfig && !retriedWithoutThinking && /thinking/i.test(apiMsg)) {
+                        delete body.generationConfig.thinkingConfig;
+                        retriedWithoutThinking = true;
+                        continue;
+                    }
                     // Model bị Google ngừng hỗ trợ thường trả 404/NOT_FOUND với thông điệp chung chung.
                     const isModelNotFound = response.status === 404 || data.error?.status === 'NOT_FOUND' || (/model/i.test(apiMsg) && /not found|not supported|does not exist/i.test(apiMsg));
                     if (isModelNotFound) {
@@ -459,7 +474,7 @@ const AIService = {
             method: "POST",
             headers: { "Content-Type": "application/json", "Authorization": `Bearer ${ctx.apiKey}` },
             body: JSON.stringify(payload)
-        }, this.DEFAULT_TIMEOUT_MS, ctx ? ctx.signal : null);
+        }, this.DEFAULT_TIMEOUT_MS, ctx ? ctx.signal : null, `${label}${ctx && ctx.model ? ' · ' + ctx.model : ''}`);
         const data = await response.json();
         return { response, data, label };
     },
@@ -587,7 +602,7 @@ TUYỆT ĐỐI CHỈ TRẢ VỀ JSON, KHÔNG THÊM BẤT KỲ ĐOẠN VĂN BẢN
 - "treatment": Phương án điều trị. NẾU CÓ ĐƠN THUỐC, BẮT BUỘC PHẢI GHI CHÉP LẠI ĐẦY ĐỦ VÀ CHI TIẾT TOÀN BỘ CÁC LOẠI THUỐC, LIỀU LƯỢNG, CÁCH DÙNG, SỐ NGÀY UỐNG (TUYỆT ĐỐI KHÔNG ĐƯỢC TÓM TẮT HAY BỎ SÓT BẤT KỲ LOẠI THUỐC NÀO DÙ CÓ NHIỀU ĐƠN THUỐC ĐI KÈM). Nếu là vắc xin thì ghi tên, số lô, đường tiêm.
 - "note": Lời khuyên của bác sĩ, kiêng cữ. NẾU CÓ NHIỀU ẢNH HOẶC NHIỀU ĐƠN THUỐC, BẮT BUỘC TỔNG HỢP VÀ GHI RÕ NGÀY THÁNG CỦA **TẤT CẢ** CÁC LỊCH HẸN TÁI KHÁM, XÉT NGHIỆM TỪ TẤT CẢ CÁC TRANG VÀO ĐÂY (không được bỏ sót lịch hẹn nào).
 - "cost": Tổng chi phí (chỉ lấy con số, ví dụ 500000. Nếu không thấy, trả về 0).
-- "dynamicFields": Mảng các chỉ số xét nghiệm chi tiết hoặc chuyên sâu. Mỗi phần tử là một object có "key" (Tên chỉ số, vd: "Glucose"), "value" (Kết quả kèm đơn vị), "isAbnormal" (boolean: true/false), và "explanation" (Giải thích siêu ngắn 1 câu về ý nghĩa của chỉ số này để hiển thị nhanh cho người dùng, vd: "Đường huyết, dùng để theo dõi bệnh tiểu đường"). Nếu không có, để mảng rỗng [].
+- "dynamicFields": Mảng các chỉ số xét nghiệm/đột biến CÓ KẾT QUẢ ĐO CỤ THỂ của bệnh nhân (tối đa 30 chỉ số quan trọng nhất; TUYỆT ĐỐI BỎ QUA các trang phụ lục kỹ thuật, danh sách gen tham khảo/khảo sát chung hoặc ghi chú tiêu chuẩn không có giá trị đo riêng của bệnh nhân). Mỗi phần tử là một object có "key" (Tên chỉ số, vd: "Glucose" hoặc "TP53"), "value" (Kết quả kèm đơn vị), "isAbnormal" (boolean: true/false), và "explanation" (Giải thích siêu ngắn 1 câu về ý nghĩa của chỉ số này, vd: "Đường huyết, dùng để theo dõi bệnh tiểu đường"). Nếu không có, để mảng rỗng [].
 - "vaccineInfo": Nếu đây là hồ sơ tiêm chủng, trả về object: { "name": string, "dose": number/string, "diseaseTarget": string, "nextDoseDate": "YYYY-MM-DD", "nextDoseTitle": string, "careInstructions": string, "sideEffects": string }. Nếu không phải tiêm chủng, để null.
 
 Nếu bất kỳ thông tin nào không thể tìm thấy trong ảnh, hãy để chuỗi rỗng "" (hoặc 0 đối với số, [] đối với mảng, null đối với vaccineInfo).`;
