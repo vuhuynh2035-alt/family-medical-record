@@ -935,7 +935,8 @@ Chú ý:
 
         try {
             let resText = '';
-            resText = await this.route('assessment', prompt, { temperature: 0.1, json: true });
+            // Trích xuất lịch uống thuốc & tái khám là tác vụ trích xuất JSON nhẹ (không cần model suy luận sâu/trả phí)
+            resText = await this.route('search', prompt, { temperature: 0.1, json: true });
 
             let cleanResult = resText.trim();
             if (cleanResult.startsWith("```json")) cleanResult = cleanResult.replace(/^```json/, "");
