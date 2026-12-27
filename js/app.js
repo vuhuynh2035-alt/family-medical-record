@@ -2605,9 +2605,12 @@ function setupEventListeners() {
     }
 
     // =========================================================================
-    // TRẠNG THÁI & ĐIỀU KHIỂN QUÉT AI HỒ SƠ (tuần tự 2 bước, cho phép hủy, kiểm tra đủ/thiếu)
+    // TRẠNG THÁI & ĐIỀU KHIỂN QUÉT AI HỒ SƠ (chia đợt tự động, ghi nhớ tiến độ để tiếp tục,
+    // timeout tự động co giãn theo số ảnh, cho phép hủy, cảnh báo thiếu/cắt ngang)
     // =========================================================================
+    const OCR_BATCH_SIZE = 4; // Tối đa 4 ảnh mỗi đợt gọi AI để không quá tải và cho phép chạy tiếp nếu lỗi giữa chừng
     const activeAiScan = { id: 0, controller: null, running: false, interval: null, hideTimer: null };
+    let ocrBatchCheckpoint = null; // { signature, totalImages, totalBatches, batchesDone: { [idx]: data }, batchesTruncated: { [idx]: bool }, mergedData, reportDone, reportMarkdown, reportTruncated }
     let recordAiScanStatus = {
         state: 'idle', // 'idle' | 'running' | 'complete' | 'partial' | 'truncated' | 'error' | 'cancelled'
         autofillOk: false,
@@ -2615,7 +2618,78 @@ function setupEventListeners() {
         autofillTruncated: false,
         reportTruncated: false,
         autofillError: '',
-        reportError: ''
+        reportError: '',
+        batchesDoneCount: 0,
+        totalBatches: 0,
+        imagesDoneCount: 0,
+        totalImages: 0
+    };
+
+    const computeImagesSignature = (imgs) => imgs.map(s => {
+        const str = String(s || '');
+        return `${str.length}:${str.slice(0, 48)}:${str.slice(-32)}`;
+    }).join('|');
+
+    const mergeExtractedRecordData = (results) => {
+        const merged = {
+            date: '', hospital: '', doctor: '', type: '', bp: '', hr: '', temp: '', spo2: '',
+            symptoms: '', labs: '', disease: '', treatment: '', note: '', cost: 0, dynamicFields: []
+        };
+        const validDates = [];
+        const joinSets = { symptoms: [], labs: [], disease: [], treatment: [], note: [] };
+        const addUnique = (arr, val) => {
+            const t = String(val || '').trim();
+            if (!t) return;
+            if (!arr.some(x => x.toLowerCase() === t.toLowerCase())) arr.push(t);
+        };
+        const seenFieldKeys = new Set();
+        let maxCost = 0;
+
+        results.forEach(d => {
+            if (!d || typeof d !== 'object') return;
+            if (d.date && /^\d{4}-\d{2}-\d{2}$/.test(String(d.date).trim())) validDates.push(String(d.date).trim());
+            if (!merged.hospital && d.hospital) merged.hospital = String(d.hospital).trim();
+            if (!merged.doctor && d.doctor) merged.doctor = String(d.doctor).trim();
+            if (d.type) {
+                const t = String(d.type).trim();
+                if (!merged.type || (merged.type === 'Khám sức khỏe tổng quát' && t !== 'Khám sức khỏe tổng quát')) {
+                    merged.type = t;
+                }
+            }
+            if (!merged.bp && d.bp) merged.bp = d.bp;
+            if (!merged.hr && d.hr) merged.hr = d.hr;
+            if (!merged.temp && d.temp) merged.temp = d.temp;
+            if (!merged.spo2 && d.spo2) merged.spo2 = d.spo2;
+            addUnique(joinSets.symptoms, d.symptoms);
+            addUnique(joinSets.labs, d.labs);
+            addUnique(joinSets.disease, d.disease);
+            addUnique(joinSets.treatment, d.treatment);
+            addUnique(joinSets.note, d.note);
+            const c = Number(d.cost);
+            if (Number.isFinite(c) && c > maxCost) maxCost = c;
+            if (Array.isArray(d.dynamicFields)) {
+                d.dynamicFields.forEach(f => {
+                    if (!f || !f.key) return;
+                    const kNorm = String(f.key).trim().toLowerCase();
+                    if (!kNorm || seenFieldKeys.has(kNorm)) return;
+                    seenFieldKeys.add(kNorm);
+                    if (merged.dynamicFields.length < 40) merged.dynamicFields.push(f);
+                });
+            }
+        });
+
+        // Ưu tiên ngày sớm nhất hợp lệ (ví dụ ngày vào viện/chỉ định 16/12 thay vì ngày trả kết quả 25/12)
+        if (validDates.length > 0) {
+            validDates.sort();
+            merged.date = validDates[0];
+        }
+        merged.symptoms = joinSets.symptoms.join('\n');
+        merged.labs = joinSets.labs.join('\n');
+        merged.disease = joinSets.disease.join(' / ');
+        merged.treatment = joinSets.treatment.join('\n');
+        merged.note = joinSets.note.join('\n');
+        merged.cost = maxCost;
+        return merged;
     };
 
     const setRecordSaveButtonBusy = (busy) => {
@@ -2637,17 +2711,28 @@ function setupEventListeners() {
         const esc = (s) => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
         banner.classList.remove('hidden');
 
+        const hasPartialBatches = st.totalBatches > 1 && st.batchesDoneCount > 0 && st.batchesDoneCount < st.totalBatches;
+        const batchBadge = st.totalBatches > 1 ? ` (${st.batchesDoneCount}/${st.totalBatches} đợt — ${st.imagesDoneCount}/${st.totalImages} ảnh)` : '';
+
         const step1Line = st.autofillOk
             ? (st.autofillTruncated
-                ? '⚠️ <b>Bước 1 (Điền thông tin hồ sơ):</b> Bị AI cắt giữa chừng (MAX_TOKENS) — dữ liệu có thể còn thiếu.'
-                : '✅ <b>Bước 1 (Điền thông tin hồ sơ):</b> Hoàn tất.')
-            : `❌ <b>Bước 1 (Điền thông tin hồ sơ):</b> Chưa hoàn tất${st.autofillError ? ' — ' + esc(st.autofillError) : ''}.`;
+                ? `⚠️ <b>Bước 1 (Điền thông tin hồ sơ${batchBadge}):</b> Bị AI cắt giữa chừng (MAX_TOKENS) — dữ liệu có thể còn thiếu.`
+                : `✅ <b>Bước 1 (Điền thông tin hồ sơ${batchBadge}):</b> Hoàn tất.`)
+            : `❌ <b>Bước 1 (Điền thông tin hồ sơ${batchBadge}):</b> Chưa hoàn tất${st.autofillError ? ' — ' + esc(st.autofillError) : ''}.`;
 
         const step2Line = st.reportOk
             ? (st.reportTruncated
                 ? '⚠️ <b>Bước 2 (Báo cáo đánh giá AI):</b> Bị AI cắt giữa chừng (MAX_TOKENS) — có thể thiếu đoạn cuối.'
                 : '✅ <b>Bước 2 (Báo cáo đánh giá AI):</b> Hoàn tất.')
             : `❌ <b>Bước 2 (Báo cáo đánh giá AI):</b> Chưa hoàn tất${st.reportError ? ' — ' + esc(st.reportError) : ''}.`;
+
+        const resumeLabel = hasPartialBatches
+            ? `↻ Tiếp tục từ đợt ${st.batchesDoneCount + 1}/${st.totalBatches} (giữ ${st.imagesDoneCount} ảnh đã đọc)`
+            : (st.autofillOk && !st.reportOk ? '↻ Tiếp tục tạo Báo cáo (giữ form đã điền)' : '↻ Thử lại');
+
+        const restartBtnHtml = (hasPartialBatches || (st.autofillOk && !st.reportOk))
+            ? `<button type="button" id="btn-restart-ai-scan" class="secondary-btn neumorphic-btn" style="padding: 5px 10px; font-size: 12px; color: var(--text-muted); border: 1px solid rgba(0,0,0,0.12);">Quét lại từ đầu</button>`
+            : '';
 
         if (st.state === 'complete') {
             banner.style.background = 'rgba(16, 185, 129, 0.1)';
@@ -2666,7 +2751,8 @@ function setupEventListeners() {
                 <div style="font-weight: 700; margin-bottom: 4px;">⚠️ Kết quả AI CHƯA ĐẦY ĐỦ — cần kiểm tra kỹ trước khi lưu!</div>
                 <div style="font-size: 12.5px;">${step1Line}<br>${step2Line}</div>
                 <div style="margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap;">
-                    <button type="button" id="btn-retry-ai-scan" class="secondary-btn neumorphic-btn" style="padding: 5px 12px; font-size: 12px; font-weight: 600; color: #b45309; border: 1px solid rgba(180,83,9,0.35);">↻ Thử quét lại</button>
+                    <button type="button" id="btn-retry-ai-scan" class="secondary-btn neumorphic-btn" style="padding: 5px 12px; font-size: 12px; font-weight: 600; color: #b45309; border: 1px solid rgba(180,83,9,0.35);">${resumeLabel}</button>
+                    ${restartBtnHtml}
                 </div>
             `;
         } else if (st.state === 'error') {
@@ -2676,8 +2762,9 @@ function setupEventListeners() {
             banner.innerHTML = `
                 <div style="font-weight: 700; margin-bottom: 4px;">❌ Phân tích AI thất bại (chưa lấy được dữ liệu)</div>
                 <div style="font-size: 12.5px;">${step1Line}<br>${step2Line}</div>
-                <div style="margin-top: 8px;">
-                    <button type="button" id="btn-retry-ai-scan" class="secondary-btn neumorphic-btn" style="padding: 5px 12px; font-size: 12px; font-weight: 600; color: #b91c1c; border: 1px solid rgba(185,28,28,0.35);">↻ Thử lại</button>
+                <div style="margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap;">
+                    <button type="button" id="btn-retry-ai-scan" class="secondary-btn neumorphic-btn" style="padding: 5px 12px; font-size: 12px; font-weight: 600; color: #b91c1c; border: 1px solid rgba(185,28,28,0.35);">${resumeLabel}</button>
+                    ${restartBtnHtml}
                 </div>
             `;
         } else if (st.state === 'cancelled') {
@@ -2686,10 +2773,18 @@ function setupEventListeners() {
             banner.style.color = '#334155';
             banner.innerHTML = `
                 <div style="font-weight: 700; margin-bottom: 4px;">⏹ Đã hủy phân tích AI</div>
-                <div style="font-size: 12.5px;">${st.autofillOk ? 'Bước 1 đã kịp điền một phần thông tin vào form, nhưng Bước 2 (Báo cáo) đã bị hủy. Vui lòng kiểm tra kỹ trước khi lưu.' : 'Chưa có dữ liệu AI nào được áp dụng.'}</div>
+                <div style="font-size: 12.5px;">${hasPartialBatches ? `Đã lưu tạm ${st.imagesDoneCount}/${st.totalImages} ảnh đọc xong. Bấm Tiếp tục để đọc nốt phần còn lại.` : (st.autofillOk ? 'Bước 1 đã kịp điền thông tin vào form, nhưng Bước 2 (Báo cáo) đã bị hủy.' : 'Chưa có dữ liệu AI nào được áp dụng.')}</div>
+                <div style="margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap;">
+                    <button type="button" id="btn-retry-ai-scan" class="secondary-btn neumorphic-btn" style="padding: 5px 12px; font-size: 12px; font-weight: 600; color: var(--primary-blue); border: 1px solid rgba(37,99,235,0.35);">${resumeLabel}</button>
+                    ${restartBtnHtml}
+                </div>
             `;
         }
         banner.querySelector('#btn-retry-ai-scan')?.addEventListener('click', () => {
+            document.getElementById('btn-scan-analyze')?.click();
+        });
+        banner.querySelector('#btn-restart-ai-scan')?.addEventListener('click', () => {
+            ocrBatchCheckpoint = null;
             document.getElementById('btn-scan-analyze')?.click();
         });
     };
@@ -2717,9 +2812,12 @@ function setupEventListeners() {
         setRecordSaveButtonBusy(false);
 
         if (wasRunning && !silent) {
-            recordAiScanStatus.state = recordAiScanStatus.autofillOk ? 'partial' : 'cancelled';
+            const hasPartial = recordAiScanStatus.autofillOk || recordAiScanStatus.batchesDoneCount > 0;
+            recordAiScanStatus.state = hasPartial ? 'partial' : 'cancelled';
             if (recordAiScanStatus.autofillOk && !recordAiScanStatus.reportOk) {
                 recordAiScanStatus.reportError = 'Bạn đã hủy trước khi AI tạo xong báo cáo';
+            } else if (recordAiScanStatus.batchesDoneCount > 0 && !recordAiScanStatus.autofillOk) {
+                recordAiScanStatus.autofillError = 'Bạn đã hủy giữa chừng (các đợt đã đọc vẫn được giữ lại để bấm Tiếp tục)';
             }
             renderOcrStatusBanner();
             showToast('Đã hủy quá trình phân tích AI.');
@@ -2728,6 +2826,7 @@ function setupEventListeners() {
 
     window.resetRecordAiScanState = () => {
         window.cancelActiveAiScan(true);
+        ocrBatchCheckpoint = null;
         recordAiScanStatus = {
             state: 'idle',
             autofillOk: false,
@@ -2735,7 +2834,11 @@ function setupEventListeners() {
             autofillTruncated: false,
             reportTruncated: false,
             autofillError: '',
-            reportError: ''
+            reportError: '',
+            batchesDoneCount: 0,
+            totalBatches: 0,
+            imagesDoneCount: 0,
+            totalImages: 0
         };
         renderOcrStatusBanner();
     };
@@ -2744,8 +2847,15 @@ function setupEventListeners() {
         const st = recordAiScanStatus;
         if (st.state !== 'partial' && st.state !== 'truncated') return true;
         const missing = [];
-        if (!st.autofillOk) missing.push('• Thông tin form chưa được AI điền tự động (bị lỗi)');
-        else if (st.autofillTruncated) missing.push('• Thông tin AI trích xuất bị cắt giữa chừng (MAX_TOKENS)');
+        if (!st.autofillOk) {
+            if (st.batchesDoneCount > 0 && st.totalBatches > 1) {
+                missing.push(`• Mới đọc xong ${st.imagesDoneCount}/${st.totalImages} ảnh (${st.batchesDoneCount}/${st.totalBatches} đợt)`);
+            } else {
+                missing.push('• Thông tin form chưa được AI điền tự động (bị lỗi)');
+            }
+        } else if (st.autofillTruncated) {
+            missing.push('• Thông tin AI trích xuất bị cắt giữa chừng (MAX_TOKENS)');
+        }
         if (!st.reportOk) missing.push('• Chưa tạo được Báo cáo Đánh giá AI');
         else if (st.reportTruncated) missing.push('• Báo cáo Đánh giá AI bị cắt giữa chừng (có thể thiếu phần cuối)');
         const detail = missing.length ? '\n' + missing.join('\n') : '';
@@ -2759,12 +2869,12 @@ function setupEventListeners() {
         window.cancelActiveAiScan(false);
     });
 
-    // Điền form & Tạo báo cáo đánh giá (1 nút duy nhất, chạy TUẦN TỰ 2 bước rõ ràng):
-    //   Bước 1: Trích xuất JSON và điền ngay vào form (nhanh, thấy kết quả ngay, không phải đợi báo cáo).
-    //   Bước 2: Tạo báo cáo đánh giá chi tiết (chỉ chạy khi bước 1 không dính lỗi hệ thống/hết hạn mức/timeout).
-    // Chạy tuần tự giúp: (a) không tải 2 lần ảnh cùng lúc gây nghẽn mạng di động, (b) tránh dính
-    // giới hạn đồng thời / RPM trên key miễn phí, (c) tiến trình hiển thị trung thực từng bước +
-    // có nút Hủy, và (d) tự động hủy nếu người dùng bấm Quay lại đóng modal.
+    // Điền form & Tạo báo cáo đánh giá (1 nút duy nhất):
+    //   - Tự động tính thời gian chờ theo số lượng ảnh (90s + 25s × số ảnh).
+    //   - Nếu chọn > 4 ảnh, tự động chia thành nhiều đợt (mỗi đợt tối đa 4 ảnh) và ghi nhớ
+    //     tiến độ từng đợt (checkpoint): nếu gặp lỗi/timeout ở đợt sau, bấm "Tiếp tục" sẽ giữ
+    //     nguyên kết quả các ảnh đã đọc và chỉ đọc nốt các ảnh còn lại!
+    //   - Tự động hủy sạch request nếu người dùng bấm Hủy hoặc Quay lại đóng modal.
     document.getElementById('btn-scan-analyze').addEventListener('click', async (e) => {
         e.preventDefault();
         const checkedImgs = Array.from(document.querySelectorAll('#ocr-preview-container > div')).filter(div => {
@@ -2789,6 +2899,28 @@ function setupEventListeners() {
         window.cancelActiveAiScan(true);
 
         const base64Images = checkedImgs;
+        const signature = computeImagesSignature(base64Images);
+        const batches = [];
+        for (let i = 0; i < base64Images.length; i += OCR_BATCH_SIZE) {
+            batches.push(base64Images.slice(i, i + OCR_BATCH_SIZE));
+        }
+
+        // Tái sử dụng checkpoint nếu cùng danh sách ảnh đang chọn (tiếp tục phần chưa xong!)
+        if (!ocrBatchCheckpoint || ocrBatchCheckpoint.signature !== signature || ocrBatchCheckpoint.totalBatches !== batches.length) {
+            ocrBatchCheckpoint = {
+                signature,
+                totalImages: base64Images.length,
+                totalBatches: batches.length,
+                batchesDone: {},
+                batchesTruncated: {},
+                mergedData: null,
+                reportDone: false,
+                reportMarkdown: '',
+                reportTruncated: false
+            };
+        }
+        const cp = ocrBatchCheckpoint;
+
         const btn = document.getElementById('btn-scan-analyze');
         const loading = document.getElementById('ocr-loading');
         const loadingText = document.getElementById('ocr-loading-text');
@@ -2801,49 +2933,73 @@ function setupEventListeners() {
         activeAiScan.controller = controller;
         activeAiScan.running = true;
 
+        const countDoneBatches = () => Object.keys(cp.batchesDone).length;
+        const countDoneImages = () => Object.keys(cp.batchesDone).reduce((sum, idx) => sum + (batches[Number(idx)] ? batches[Number(idx)].length : 0), 0);
+
         recordAiScanStatus = {
             state: 'running',
-            autofillOk: false,
-            reportOk: false,
-            autofillTruncated: false,
-            reportTruncated: false,
+            autofillOk: countDoneBatches() === batches.length,
+            reportOk: !!cp.reportDone,
+            autofillTruncated: Object.values(cp.batchesTruncated).some(Boolean),
+            reportTruncated: !!cp.reportTruncated,
             autofillError: '',
-            reportError: ''
+            reportError: '',
+            batchesDoneCount: countDoneBatches(),
+            totalBatches: batches.length,
+            imagesDoneCount: countDoneImages(),
+            totalImages: base64Images.length
         };
         renderOcrStatusBanner();
 
         btn.disabled = true;
         setRecordSaveButtonBusy(true);
         loading.classList.remove('hidden');
-        loadingBar.style.width = '5%';
-        loadingPercent.innerText = '5%';
-        loadingText.innerText = 'Bước 1/2: Đang đọc ảnh & trích xuất thông tin hồ sơ... (0s)';
-        if (loadingSubtext) loadingSubtext.innerText = `Đang gửi ${base64Images.length} ảnh/trang tới AI...`;
 
         const isStale = () => scanId !== activeAiScan.id || controller.signal.aborted || document.getElementById('modal-record').classList.contains('hidden');
 
         const startedAt = Date.now();
         let stage = 1;
-        let progress = 5;
-        activeAiScan.interval = setInterval(() => {
-            if (isStale()) return;
+        let currentBatchIdx = 0;
+        let currentBatchTimeoutSec = Math.round(AIService.computeTimeoutMs(batches[0].length) / 1000);
+        let progress = Math.max(5, Math.round((countDoneBatches() / batches.length) * 50));
+
+        const updateProgressUI = () => {
             const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
             if (stage === 1) {
-                if (progress < 45) progress = Math.min(45, progress + 2.5);
-                loadingText.innerText = `Bước 1/2: Đang đọc ảnh & trích xuất thông tin hồ sơ... (${elapsedSec}s)`;
+                const startImg = currentBatchIdx * OCR_BATCH_SIZE + 1;
+                const endImg = Math.min(base64Images.length, startImg + (batches[currentBatchIdx] ? batches[currentBatchIdx].length : 0) - 1);
+                const maxPctForBatch = Math.min(48, Math.round(((currentBatchIdx + 0.9) / batches.length) * 50));
+                if (progress < maxPctForBatch) progress = Math.min(maxPctForBatch, progress + 1.5);
+                if (batches.length > 1) {
+                    loadingText.innerText = `Bước 1/2: Đọc đợt ${currentBatchIdx + 1}/${batches.length} (ảnh ${startImg}–${endImg}/${base64Images.length})... (${elapsedSec}s)`;
+                    if (loadingSubtext) {
+                        loadingSubtext.innerText = `Đã xong ${countDoneImages()}/${base64Images.length} ảnh · Thời gian chờ đợt này tối đa ${currentBatchTimeoutSec}s (nếu gián đoạn sẽ tiếp tục từ đợt này).`;
+                    }
+                } else {
+                    loadingText.innerText = `Bước 1/2: Đang đọc ${base64Images.length} ảnh & trích xuất thông tin... (${elapsedSec}s)`;
+                    if (loadingSubtext) {
+                        loadingSubtext.innerText = elapsedSec >= 35
+                            ? `AI đang xử lý kỹ ${base64Images.length} ảnh (chờ tối đa ${currentBatchTimeoutSec}s). Bạn có thể đợi thêm hoặc bấm "Hủy".`
+                            : `Đang gửi ${base64Images.length} ảnh/trang tới AI (thời gian chờ tối đa ${currentBatchTimeoutSec}s)...`;
+                    }
+                }
             } else {
                 if (progress < 95) progress = Math.min(95, progress + 1.8);
                 loadingText.innerText = `Bước 2/2: Đã điền form xong! Đang tạo Báo cáo Đánh giá... (${elapsedSec}s)`;
+                if (loadingSubtext) {
+                    loadingSubtext.innerText = batches.length > 1
+                        ? `Đang tổng hợp báo cáo từ toàn bộ ${base64Images.length} trang đã đọc...`
+                        : 'Thông tin cơ bản đã được điền vào form bên dưới. Đang viết báo cáo chi tiết...';
+                }
             }
             loadingBar.style.width = Math.round(progress) + '%';
             loadingPercent.innerText = Math.round(progress) + '%';
-            if (loadingSubtext) {
-                if (elapsedSec >= 35) {
-                    loadingSubtext.innerText = 'Hồ sơ có nhiều ảnh/chữ nên AI đang xử lý kỹ hơn. Bạn có thể đợi thêm hoặc bấm "Hủy".';
-                } else if (stage === 2) {
-                    loadingSubtext.innerText = 'Thông tin cơ bản đã được điền vào form bên dưới. Đang viết báo cáo chi tiết...';
-                }
-            }
+        };
+
+        updateProgressUI();
+        activeAiScan.interval = setInterval(() => {
+            if (isStale()) return;
+            updateProgressUI();
         }, 500);
 
         const openReportViewer = (reportMarkdown, isTruncated = false) => {
@@ -2867,6 +3023,7 @@ function setupEventListeners() {
         };
 
         const fillFormFromExtractedData = (data) => {
+            if (!data) return;
             if (data.date) document.getElementById('record-date').value = data.date;
             if (data.hospital) document.getElementById('record-hospital').value = data.hospital;
             if (data.doctor) document.getElementById('record-doctor').value = data.doctor;
@@ -2892,53 +3049,95 @@ function setupEventListeners() {
             }
         };
 
-        // --- BƯỚC 1: Trích xuất JSON & điền ngay vào form ---
-        const autofillMeta = {};
+        // --- BƯỚC 1: Đọc từng đợt (tối đa 4 ảnh/đợt), bỏ qua các đợt đã xong trong checkpoint ---
         let autofillOk = false;
         let autofillFatal = false;
         let autofillErrorMsg = '';
-        try {
-            const data = await AIService.extractDataFromImage(base64Images, { signal: controller.signal, metaOut: autofillMeta });
+
+        for (let bIdx = 0; bIdx < batches.length; bIdx++) {
             if (isStale()) return;
-            fillFormFromExtractedData(data);
-            autofillOk = true;
-            recordAiScanStatus.autofillOk = true;
-            recordAiScanStatus.autofillTruncated = !!autofillMeta.truncated;
-        } catch (err) {
-            if ((err && err.isCancelled) || isStale()) return;
-            console.error("Lỗi khi điền form từ ảnh:", err);
-            autofillErrorMsg = (err && err.message) || 'Lỗi không xác định';
-            recordAiScanStatus.autofillError = autofillErrorMsg;
-            // Nếu lỗi do hết hạn mức / khóa key / người dùng từ chối trả phí / quá thời gian chờ / không tìm thấy model:
-            // dừng ngay để không bắt người dùng chờ thêm 2 phút vô ích ở Bước 2!
-            autofillFatal = !!(err && (err.isQuota || err.isPaused || err.isCap || err.isKeyOff || err.isDeclined || err.isTimeout));
+            if (cp.batchesDone[bIdx]) continue; // Đợt này đã đọc xong ở lần trước -> giữ nguyên, không đọc lại!
+
+            currentBatchIdx = bIdx;
+            const batchImgs = batches[bIdx];
+            const batchTimeoutMs = AIService.computeTimeoutMs(batchImgs.length);
+            currentBatchTimeoutSec = Math.round(batchTimeoutMs / 1000);
+            updateProgressUI();
+
+            const batchMeta = {};
+            try {
+                const batchData = await AIService.extractDataFromImage(batchImgs, {
+                    signal: controller.signal,
+                    metaOut: batchMeta,
+                    timeoutMs: batchTimeoutMs
+                });
+                if (isStale()) return;
+                cp.batchesDone[bIdx] = batchData;
+                cp.batchesTruncated[bIdx] = !!batchMeta.truncated;
+
+                // Gộp ngay các đợt đã hoàn thành và cập nhật form trực tiếp
+                const orderedDone = Object.keys(cp.batchesDone).map(Number).sort((a, b) => a - b).map(i => cp.batchesDone[i]);
+                cp.mergedData = batches.length === 1 ? orderedDone[0] : mergeExtractedRecordData(orderedDone);
+                fillFormFromExtractedData(cp.mergedData);
+
+                recordAiScanStatus.batchesDoneCount = countDoneBatches();
+                recordAiScanStatus.imagesDoneCount = countDoneImages();
+                recordAiScanStatus.autofillTruncated = Object.values(cp.batchesTruncated).some(Boolean);
+                progress = Math.max(progress, Math.round((recordAiScanStatus.batchesDoneCount / batches.length) * 50));
+                updateProgressUI();
+            } catch (err) {
+                if ((err && err.isCancelled) || isStale()) return;
+                console.error(`Lỗi khi đọc đợt ${bIdx + 1}/${batches.length}:`, err);
+                autofillErrorMsg = (err && err.message) || 'Lỗi không xác định';
+                recordAiScanStatus.autofillError = batches.length > 1
+                    ? `Đợt ${bIdx + 1}/${batches.length} lỗi: ${autofillErrorMsg}`
+                    : autofillErrorMsg;
+                autofillFatal = !!(err && (err.isQuota || err.isPaused || err.isCap || err.isKeyOff || err.isDeclined || err.isTimeout || err.isNetwork));
+                break; // Dừng tại đợt lỗi, giữ nguyên toàn bộ đợt đã xong trong checkpoint để người dùng bấm "Tiếp tục"
+            }
         }
 
         if (isStale()) return;
 
+        recordAiScanStatus.batchesDoneCount = countDoneBatches();
+        recordAiScanStatus.imagesDoneCount = countDoneImages();
+        autofillOk = (recordAiScanStatus.batchesDoneCount === batches.length);
+        recordAiScanStatus.autofillOk = autofillOk;
+        recordAiScanStatus.autofillTruncated = Object.values(cp.batchesTruncated).some(Boolean);
+
+        // Nếu nhiều đợt mà Bước 1 chưa xong hết -> dừng trước Bước 2 để người dùng bấm "Tiếp tục" đọc nốt các đợt còn lại
+        const shouldRunStep2 = !autofillFatal && (batches.length === 1 || autofillOk);
+
         // --- BƯỚC 2: Tạo báo cáo đánh giá tổng hợp ---
         const reportMeta = {};
-        let reportOk = false;
-        let reportMarkdown = '';
+        let reportOk = !!cp.reportDone;
+        let reportMarkdown = cp.reportMarkdown || '';
         let reportErrorMsg = '';
 
-        if (!autofillFatal) {
+        if (shouldRunStep2 && !reportOk) {
             stage = 2;
-            progress = Math.max(progress, 50);
-            loadingBar.style.width = Math.round(progress) + '%';
-            loadingPercent.innerText = Math.round(progress) + '%';
-            const elapsedNow = Math.floor((Date.now() - startedAt) / 1000);
-            loadingText.innerText = autofillOk
-                ? `Bước 2/2: Đã điền form xong! Đang tạo Báo cáo Đánh giá... (${elapsedNow}s)`
-                : `Bước 2/2: Đang thử tạo Báo cáo Đánh giá... (${elapsedNow}s)`;
-            if (loadingSubtext && autofillOk) {
-                loadingSubtext.innerText = 'Thông tin cơ bản đã được điền vào form bên dưới. Đang viết báo cáo chi tiết...';
-            }
+            progress = Math.max(progress, 52);
+            updateProgressUI();
 
             try {
-                reportMarkdown = await AIService.generateComprehensiveReport(base64Images, 'gemini', { signal: controller.signal, metaOut: reportMeta });
+                if (batches.length > 1 && cp.mergedData) {
+                    // Hồ sơ nhiều trang (>4 ảnh): tổng hợp báo cáo từ toàn bộ dữ liệu đã trích xuất ở Bước 1 (rất nhanh & không lỗi tải lại ảnh)
+                    reportMarkdown = await AIService.generateComprehensiveReportFromData(cp.mergedData, base64Images.length, {
+                        signal: controller.signal,
+                        metaOut: reportMeta
+                    });
+                } else {
+                    reportMarkdown = await AIService.generateComprehensiveReport(base64Images, 'gemini', {
+                        signal: controller.signal,
+                        metaOut: reportMeta,
+                        timeoutMs: AIService.computeTimeoutMs(base64Images.length)
+                    });
+                }
                 if (isStale()) return;
                 reportOk = true;
+                cp.reportDone = true;
+                cp.reportMarkdown = reportMarkdown;
+                cp.reportTruncated = !!reportMeta.truncated;
                 recordAiScanStatus.reportOk = true;
                 recordAiScanStatus.reportTruncated = !!reportMeta.truncated;
             } catch (err) {
@@ -2947,8 +3146,10 @@ function setupEventListeners() {
                 reportErrorMsg = (err && err.message) || 'Lỗi không xác định';
                 recordAiScanStatus.reportError = reportErrorMsg;
             }
-        } else {
-            reportErrorMsg = 'Đã dừng do Bước 1 gặp lỗi hệ thống/hạn mức';
+        } else if (!shouldRunStep2 && !reportOk) {
+            reportErrorMsg = batches.length > 1 && recordAiScanStatus.batchesDoneCount > 0
+                ? `Đang chờ đọc nốt ${batches.length - recordAiScanStatus.batchesDoneCount} đợt ảnh còn lại ở Bước 1`
+                : 'Đã dừng do Bước 1 gặp lỗi kết nối/hạn mức';
             recordAiScanStatus.reportError = reportErrorMsg;
         }
 
@@ -2983,7 +3184,12 @@ function setupEventListeners() {
             recordAiScanStatus.state = 'partial';
             loading.classList.add('hidden');
             renderOcrStatusBanner();
-            showToast("⚠️ Đã điền form, nhưng chưa tạo được Báo cáo Đánh giá: " + reportErrorMsg, 'error', 7000);
+            showToast("⚠️ Đã điền form xong, nhưng chưa tạo được Báo cáo. Bấm 'Tiếp tục' để tạo báo cáo mà không cần đọc lại ảnh!", 'error', 7000);
+        } else if (recordAiScanStatus.batchesDoneCount > 0) {
+            recordAiScanStatus.state = 'partial';
+            loading.classList.add('hidden');
+            renderOcrStatusBanner();
+            showToast(`⚠️ Đã lưu tạm ${recordAiScanStatus.imagesDoneCount}/${base64Images.length} ảnh đã đọc. Bấm 'Tiếp tục' để đọc nốt các ảnh còn lại!`, 'error', 7000);
         } else if (!autofillOk && reportOk) {
             recordAiScanStatus.state = 'partial';
             loading.classList.add('hidden');

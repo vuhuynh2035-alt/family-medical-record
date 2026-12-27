@@ -383,12 +383,96 @@ function check(name, condition) {
   check('Bấm Hủy bỏ ở cảnh báo chưa đầy đủ: giữ người dùng lại form để kiểm tra/quét lại', stayedInModal);
   await page.click('#modal-record .close-modal');
   await page.waitForTimeout(100);
+  // 3. Thời gian chờ tự động co giãn theo số ảnh + Chia đợt & Tiếp tục từ đợt lỗi không đọc lại đợt đã xong
+  console.log('\n[Quét AI nhiều ảnh: thời gian chờ theo số ảnh & chia đợt có nút Tiếp tục]');
+  const timeoutScalingOk = await page.evaluate(() => {
+    const t1 = AIService.computeTimeoutMs(1);
+    const t3 = AIService.computeTimeoutMs(3);
+    const t10 = AIService.computeTimeoutMs(10);
+    return t1 < t3 && t3 < t10 && t10 <= 300000;
+  });
+  check('Thời gian chờ AI tự động tăng theo số lượng ảnh (1 ảnh < 3 ảnh < 10 ảnh)', timeoutScalingOk);
+
+  await page.evaluate(() => {
+    window._batchCallCounts = { extract: 0, reportFromData: 0 };
+    window._origReportFromDataForTest = AIService.generateComprehensiveReportFromData;
+    AIService.extractDataFromImage = async (imgs, opts = {}) => {
+      window._batchCallCounts.extract += 1;
+      const callNum = window._batchCallCounts.extract;
+      if (callNum === 1) {
+        // Đợt 1 (4 ảnh): thành công
+        return { date: '2026-12-16', hospital: 'BV Tâm Anh', type: 'Khám sức khỏe tổng quát', disease: 'Kết quả đợt 1', cost: 9450000, dynamicFields: [{ key: 'TP53', value: '31.9%', isAbnormal: true }] };
+      }
+      if (callNum === 2) {
+        // Đợt 2 (2 ảnh): giả lập timeout lần đầu
+        const te = new Error('Hết thời gian chờ đợt 2');
+        te.isTimeout = true;
+        throw te;
+      }
+      // Lần thử lại (chỉ gọi đúng đợt 2, không gọi lại đợt 1!)
+      return { date: '2026-12-25', hospital: 'BV Tâm Anh', type: 'Khám sức khỏe tổng quát', disease: 'Kết quả đợt 2', note: 'Tái khám 30/12', dynamicFields: [{ key: 'APC', value: '28.7%', isAbnormal: true }] };
+    };
+    AIService.generateComprehensiveReportFromData = async (merged, totalPages, opts = {}) => {
+      window._batchCallCounts.reportFromData += 1;
+      return '## Báo cáo tổng hợp từ ' + totalPages + ' trang\n- ' + (merged.disease || '');
+    };
+  });
+
+  await page.click('#btn-add-record');
+  await page.evaluate((png) => {
+    // Nạp 6 ảnh khác nhau (sẽ tự chia thành 2 đợt: 4 ảnh + 2 ảnh)
+    for (let i = 1; i <= 6; i++) {
+      addImageToPreview('data:image/png;base64,' + png);
+      const imgs = document.querySelectorAll('#ocr-preview-container img');
+      imgs[imgs.length - 1].dataset.pdfData = 'data:image/png;base64,' + png + '#p' + i;
+    }
+  }, tinyPngBase64);
+  await page.waitForTimeout(100);
+  await page.click('#btn-scan-analyze');
+  await page.waitForTimeout(300);
+
+  const afterPartialFail = await page.evaluate(() => {
+    const banner = document.getElementById('ocr-status-banner');
+    const retryBtn = document.getElementById('btn-retry-ai-scan');
+    return {
+      calls: window._batchCallCounts.extract,
+      dateFilledFromBatch1: document.getElementById('record-date').value === '2026-12-16',
+      retrySaysResume: !!retryBtn && retryBtn.innerText.includes('Tiếp tục từ đợt 2/2') && retryBtn.innerText.includes('giữ 4 ảnh đã đọc'),
+      bannerVisible: !!banner && !banner.classList.contains('hidden')
+    };
+  });
+  check('Hồ sơ 6 ảnh tự chia 2 đợt: đợt 2 lỗi vẫn giữ nguyên kết quả đợt 1 trên form', afterPartialFail.calls === 2 && afterPartialFail.dateFilledFromBatch1);
+  check('Hiển thị nút "Tiếp tục từ đợt 2/2 (giữ 4 ảnh đã đọc)" khi đợt sau lỗi', afterPartialFail.retrySaysResume && afterPartialFail.bannerVisible);
+
+  // Bấm "Tiếp tục" -> chỉ gọi thêm đúng 1 lần cho đợt 2 (tổng extract = 3, không đọc lại đợt 1!)
+  await page.click('#btn-retry-ai-scan');
+  await page.waitForTimeout(300);
+  const afterResume = await page.evaluate(() => {
+    return {
+      extractCalls: window._batchCallCounts.extract,
+      reportFromDataCalls: window._batchCallCounts.reportFromData,
+      dateKeptEarliest: document.getElementById('record-date').value === '2026-12-16',
+      diseaseMerged: document.getElementById('record-disease').value.includes('Kết quả đợt 1') && document.getElementById('record-disease').value.includes('Kết quả đợt 2'),
+      noteFromBatch2: document.getElementById('record-note').value.includes('Tái khám 30/12'),
+      reportOpen: !document.getElementById('modal-ai-report-editor').classList.contains('hidden')
+    };
+  });
+  check('Bấm "Tiếp tục": bỏ qua đợt 1 đã xong, chỉ đọc nốt đợt 2 và gộp đủ dữ liệu cả 2 đợt', afterResume.extractCalls === 3 && afterResume.reportFromDataCalls === 1 && afterResume.dateKeptEarliest && afterResume.diseaseMerged && afterResume.noteFromBatch2 && afterResume.reportOpen);
+
+  await page.click('#modal-ai-report-editor .close-modal');
+  await page.waitForTimeout(100);
+  await page.click('#modal-record .close-modal');
+  await page.waitForTimeout(100);
+
   // Khôi phục lại hàm gốc của AIService
   await page.evaluate(() => {
     AIService.extractDataFromImage = window._origExtractForTest;
     AIService.generateComprehensiveReport = window._origReportForTest;
+    AIService.generateComprehensiveReportFromData = window._origReportFromDataForTest;
     delete window._origExtractForTest;
     delete window._origReportForTest;
+    delete window._origReportFromDataForTest;
+    delete window._batchCallCounts;
   });
 
   console.log('\n[Cuộn về đầu trang khi chuyển view / đổi tab / mở lại modal]');

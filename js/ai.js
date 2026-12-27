@@ -9,9 +9,16 @@
  * này cho một sản phẩm nhiều người dùng có backend dùng chung.
  */
 const AIService = {
-    // Thời gian chờ tối đa cho một lời gọi API trước khi tự hủy (tránh treo UI vô thời hạn)
-    // Tăng lên 150s (2.5 phút) vì đọc nhiều trang PDF/Ảnh mất rất nhiều thời gian xử lý
-    DEFAULT_TIMEOUT_MS: 150000,
+    // Thời gian chờ mặc định cho yêu cầu văn bản (120s). Với yêu cầu có ảnh, thời gian chờ tự động
+    // co giãn theo số lượng ảnh: 90s + 25s × số ảnh (tối đa 300s = 5 phút).
+    DEFAULT_TIMEOUT_MS: 120000,
+
+    /** Tính thời gian chờ (ms) tự động tăng theo số lượng ảnh/trang gửi lên AI. */
+    computeTimeoutMs(imageCount = 0) {
+        const n = Math.max(0, Number(imageCount) || 0);
+        if (n === 0) return this.DEFAULT_TIMEOUT_MS;
+        return Math.min(300000, 90000 + n * 25000);
+    },
 
     getLanguagePromptInstruction() {
         const lang = (typeof DataManager !== 'undefined' && DataManager.getLanguage) ? DataManager.getLanguage() : 'vi';
@@ -53,9 +60,15 @@ const AIService = {
             if (err.name === 'AbortError' || timedOut) {
                 const sec = Math.round(timeoutMs / 1000);
                 const who = label ? ` (${label})` : '';
-                const te = new Error(`Yêu cầu tới máy chủ AI${who} đã hết thời gian chờ sau ${sec} giây. Có thể mạng/VPN đang chậm hoặc hồ sơ có trang phụ lục quá dài — hãy bỏ tick các trang phụ lục không cần thiết rồi bấm "Thử lại".`);
+                const te = new Error(`Yêu cầu tới máy chủ AI${who} đã hết thời gian chờ sau ${sec} giây. Có thể mạng/VPN đang chậm — bạn có thể bấm "Tiếp tục" để chạy tiếp phần chưa xong.`);
                 te.isTimeout = true;
                 throw te;
+            }
+            if (err && /failed to fetch|networkerror|load failed/i.test(String(err.message || ''))) {
+                const who = label ? ` (${label})` : '';
+                const ne = new Error(`Không kết nối được tới máy chủ AI${who}: đường truyền mạng/VPN bị gián đoạn (Failed to fetch). Hãy kiểm tra Wi-Fi/5G hoặc tắt/đổi VPN rồi bấm "Tiếp tục".`);
+                ne.isNetwork = true;
+                throw ne;
             }
             throw err;
         } finally {
@@ -203,7 +216,8 @@ const AIService = {
         const rawPaid = all.some(k => k.paid);
         const modelLabel = AIConfig.modelLabel(p, plan.model);
         const taskDef = AIConfig.TASKS.find(t => t.id === task);
-        const mk = (tier, k) => ({ provider: p, model: plan.model, apiKey: k.key, keyId: k.id, tier, usage: null, signal, finishReason: null, truncated: false });
+        const timeoutMs = runOpts.timeoutMs || this.DEFAULT_TIMEOUT_MS;
+        const mk = (tier, k) => ({ provider: p, model: plan.model, apiKey: k.key, keyId: k.id, tier, usage: null, signal, timeoutMs, finishReason: null, truncated: false });
         let reason = 'model';
         let resetAt = null;
         let kind = null;
@@ -278,6 +292,8 @@ const AIService = {
     async route(task, prompt, opts = {}) {
         const { temperature = 0.3, json = false, images = null, signal = null, metaOut = null } = opts;
         const hasImages = !!images && (!Array.isArray(images) || images.length > 0);
+        const imageCount = hasImages ? (Array.isArray(images) ? images.length : 1) : 0;
+        const timeoutMs = opts.timeoutMs || this.computeTimeoutMs(imageCount);
         return this._run(task, async (ctx) => {
             let text;
             switch (ctx.provider) {
@@ -308,7 +324,7 @@ const AIService = {
                 metaOut.truncated = !!ctx.truncated;
             }
             return text;
-        }, { signal });
+        }, { signal, timeoutMs });
     },
 
     /** Gắn cờ lỗi "hết hạn mức" để _run biết cần chuyển sang API trả phí. */
@@ -383,11 +399,12 @@ const AIService = {
 
         while (attempts < maxAttempts) {
             try {
+                const reqTimeout = (ctx && ctx.timeoutMs) || this.computeTimeoutMs(base64Images ? (Array.isArray(base64Images) ? base64Images.length : 1) : 0);
                 const response = await this._fetchWithTimeout(url, {
                     method: "POST",
                     headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
                     body: JSON.stringify(body)
-                }, this.DEFAULT_TIMEOUT_MS, signal, `Gemini · ${model}`);
+                }, reqTimeout, signal, `Gemini · ${model}`);
 
                 const data = await response.json();
 
@@ -474,7 +491,7 @@ const AIService = {
             method: "POST",
             headers: { "Content-Type": "application/json", "Authorization": `Bearer ${ctx.apiKey}` },
             body: JSON.stringify(payload)
-        }, this.DEFAULT_TIMEOUT_MS, ctx ? ctx.signal : null, `${label}${ctx && ctx.model ? ' · ' + ctx.model : ''}`);
+        }, (ctx && ctx.timeoutMs) || this.DEFAULT_TIMEOUT_MS, ctx ? ctx.signal : null, `${label}${ctx && ctx.model ? ' · ' + ctx.model : ''}`);
         const data = await response.json();
         return { response, data, label };
     },
@@ -532,7 +549,7 @@ const AIService = {
                 temperature: temperature,
                 messages: [{ role: "user", content: prompt }]
             })
-        }, this.DEFAULT_TIMEOUT_MS, ctx ? ctx.signal : null);
+        }, (ctx && ctx.timeoutMs) || this.DEFAULT_TIMEOUT_MS, ctx ? ctx.signal : null, `Claude${ctx && ctx.model ? ' · ' + ctx.model : ''}`);
         const data = await response.json();
         if (!response.ok) {
             const msg = data.error?.message || "Lỗi khi gọi Anthropic API.";
@@ -682,6 +699,51 @@ Chú ý: Trình bày nội dung cực kỳ chuyên nghiệp, dễ hiểu cho b�
         const meta = (opts && opts.metaOut && typeof opts.metaOut === 'object') ? opts.metaOut : {};
         const result = await this.route('ocr', prompt, { temperature: 0.1, images: base64Files, signal: opts.signal || null, metaOut: meta });
         // Clean markdown block wrapper if AI mistakenly wraps standard text in ```markdown
+        let cleanResult = result.trim();
+        if (cleanResult.startsWith("```")) {
+            cleanResult = cleanResult.replace(/^```(markdown)?\s*/i, "").replace(/\s*```$/i, "");
+        }
+        return cleanResult;
+    },
+
+    /**
+     * Tạo Báo cáo Đánh giá Tổng hợp từ dữ liệu đã trích xuất xong qua nhiều đợt (dùng khi hồ sơ
+     * có nhiều trang > 4 ảnh, tránh phải tải lại toàn bộ ảnh lần 2 gây quá tải/timeout).
+     */
+    async generateComprehensiveReportFromData(extractedData, totalPages = 0, opts = {}) {
+        const d = extractedData || {};
+        const fieldsText = Array.isArray(d.dynamicFields) && d.dynamicFields.length > 0
+            ? d.dynamicFields.map(f => `- ${f.key}: ${f.value}${f.isAbnormal ? ' (BẤT THƯỜNG)' : ''}${f.explanation ? ' — ' + f.explanation : ''}`).join('\n')
+            : '(Không có bảng chỉ số riêng)';
+
+        const prompt = `Bạn là một hội đồng y khoa bác sĩ chuyên gia. Dưới đây là toàn bộ thông tin đã được trích xuất đầy đủ từ ${totalPages || 'nhiều'} trang hồ sơ khám bệnh/xét nghiệm của một bệnh nhân.
+Hãy phân tích và tổng hợp thành một "Báo cáo Đánh giá Sức khỏe Toàn diện" chi tiết, rõ ràng.
+
+[DỮ LIỆU HỒ SƠ ĐÃ TRÍCH XUẤT]
+- Ngày khám: ${d.date || 'Chưa rõ'}
+- Nơi khám: ${d.hospital || 'Chưa rõ'}
+- Bác sĩ: ${d.doctor || 'Chưa rõ'}
+- Loại khám: ${d.type || 'Chưa rõ'}
+- Sinh hiệu: HA ${d.bp || '-'}, Nhịp tim ${d.hr || '-'}, Nhiệt độ ${d.temp || '-'}, SpO2 ${d.spo2 || '-'}
+- Triệu chứng / Lý do khám: ${d.symptoms || 'Không ghi nhận'}
+- Chẩn đoán chính: ${d.disease || 'Chưa có chẩn đoán cụ thể'}
+- Cận lâm sàng & Kết quả xét nghiệm: ${d.labs || 'Không ghi nhận'}
+- Phương án điều trị / Đơn thuốc: ${d.treatment || 'Không ghi nhận'}
+- Lời khuyên / Ghi chú / Lịch hẹn: ${d.note || 'Không ghi nhận'}
+- Chi phí: ${d.cost || 0}
+- Chi tiết các chỉ số xét nghiệm:
+${fieldsText}
+
+Yêu cầu định dạng báo cáo (Sử dụng Markdown rõ ràng, đẹp mắt):
+1. Phần Tổng Quan: Nhận định nhanh về tình trạng sức khỏe tổng thể.
+2. Chi tiết từng chuyên khoa / hạng mục xét nghiệm (Mỗi hạng mục là một Heading 3 \`###\`):
+   - Phân tích chi tiết các chỉ số/kết quả chính (nhấn mạnh giải thích các chỉ số bất thường).
+   - Kết luận / Chẩn đoán cụ thể và hướng điều trị / đơn thuốc / lời khuyên.
+3. Phần Tổng Kết & Lời Khuyên Chung: Khuyên bệnh nhân nên làm gì tiếp theo, chế độ sinh hoạt, dinh dưỡng, lịch tái khám.
+4. Tài Liệu Tham Khảo: Cung cấp các nguồn/từ khóa tham khảo y khoa đáng tin cậy để bệnh nhân tìm hiểu thêm.`;
+
+        const meta = (opts && opts.metaOut && typeof opts.metaOut === 'object') ? opts.metaOut : {};
+        const result = await this.route('ocr', prompt + this.getLanguagePromptInstruction(), { temperature: 0.1, signal: opts.signal || null, metaOut: meta });
         let cleanResult = result.trim();
         if (cleanResult.startsWith("```")) {
             cleanResult = cleanResult.replace(/^```(markdown)?\s*/i, "").replace(/\s*```$/i, "");
