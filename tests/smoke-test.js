@@ -464,6 +464,52 @@ function check(name, condition) {
   await page.click('#modal-record .close-modal');
   await page.waitForTimeout(100);
 
+  // 4. Bước 2 (3 ảnh): tắt thinking trên Flash & tự chuyển sang tổng hợp từ dữ liệu Bước 1 nếu gửi lại ảnh bị Failed to fetch
+  await page.evaluate(() => {
+    window._step2FallbackCounts = { imgReport: 0, textReport: 0 };
+    AIService.extractDataFromImage = async () => ({
+      date: '2026-12-28', hospital: 'BV Tâm Anh', type: 'Khám sức khỏe tổng quát',
+      labs: 'Glucose 5.4 mmol/L', dynamicFields: [{ key: 'Glucose', value: '5.4 mmol/L', isAbnormal: false }]
+    });
+    AIService.generateComprehensiveReport = async () => {
+      window._step2FallbackCounts.imgReport += 1;
+      const ne = new Error('Không kết nối được tới máy chủ AI (Failed to fetch)');
+      ne.isNetwork = true;
+      throw ne;
+    };
+    AIService.generateComprehensiveReportFromData = async (merged, totalPages) => {
+      window._step2FallbackCounts.textReport += 1;
+      return `## Báo cáo dự phòng từ ${totalPages} ảnh\n- ${merged.hospital || ''}`;
+    };
+  });
+  await page.click('#btn-add-record');
+  await page.evaluate((png) => {
+    for (let i = 1; i <= 3; i++) {
+      addImageToPreview('data:image/png;base64,' + png);
+      const imgs = document.querySelectorAll('#ocr-preview-container img');
+      imgs[imgs.length - 1].dataset.pdfData = 'data:image/png;base64,' + png + '#fb' + i;
+    }
+  }, tinyPngBase64);
+  await page.waitForTimeout(100);
+  await page.click('#btn-scan-analyze');
+  await page.waitForTimeout(300);
+  const step2FallbackOk = await page.evaluate(() => {
+    const reportOpen = !document.getElementById('modal-ai-report-editor').classList.contains('hidden');
+    const reportText = document.getElementById('report-preview-mode')?.innerText || '';
+    const banner = document.getElementById('ocr-status-banner')?.innerText || '';
+    return reportOpen
+      && window._step2FallbackCounts.imgReport === 1
+      && window._step2FallbackCounts.textReport === 1
+      && reportText.includes('Báo cáo dự phòng từ 3 ảnh')
+      && banner.includes('hoàn tất đầy đủ (2/2)');
+  });
+  check('Bước 2 (3 ảnh) bị rớt mạng khi gửi lại ảnh: tự động chuyển sang tạo báo cáo nhanh từ dữ liệu Bước 1 và hoàn tất 2/2', step2FallbackOk);
+
+  await page.click('#modal-ai-report-editor .close-modal');
+  await page.waitForTimeout(100);
+  await page.click('#modal-record .close-modal');
+  await page.waitForTimeout(100);
+
   // Khôi phục lại hàm gốc của AIService
   await page.evaluate(() => {
     AIService.extractDataFromImage = window._origExtractForTest;
@@ -473,7 +519,45 @@ function check(name, condition) {
     delete window._origReportForTest;
     delete window._origReportFromDataForTest;
     delete window._batchCallCounts;
+    delete window._step2FallbackCounts;
   });
+
+  // Kiểm tra callGeminiAPI tắt thinkingBudget trên Flash cho Bước 2 (generateComprehensiveReport)
+  const step2NoThinkingOk = await page.evaluate(async () => {
+    const realFetch = window.fetch;
+    let capturedBody = null;
+    window.fetch = async (url, opt) => {
+      capturedBody = JSON.parse(opt.body);
+      return {
+        ok: true, status: 200,
+        json: async () => ({ candidates: [{ content: { parts: [{ text: '## Báo cáo nhanh' }] }, finishReason: 'STOP' }] })
+      };
+    };
+    try {
+      const txt = await AIService.generateComprehensiveReport(['data:image/png;base64,AA==']);
+      return txt.includes('Báo cáo nhanh') && capturedBody?.generationConfig?.thinkingConfig?.thinkingBudget === 0;
+    } finally {
+      window.fetch = realFetch;
+    }
+  });
+  check('Bước 2 trên Gemini Flash tự tắt thinkingBudget=0 để tăng tốc và tránh treo/rớt kết nối ở 95%', step2NoThinkingOk);
+
+  // Kiểm tra extractSmartReminders (đọc đơn thuốc tạo lịch) dùng chung tác vụ 'ocr', không gọi 'search'
+  const smartReminderUsesOcr = await page.evaluate(async () => {
+    const origRoute = AIService.route;
+    let routedTask = null;
+    AIService.route = async (task) => {
+      routedTask = task;
+      return JSON.stringify({ medications: [], followups: [] });
+    };
+    try {
+      await AIService.extractSmartReminders({ date: '2026-12-29', treatment: 'Paracetamol 500mg sáng 1 tối 1' });
+      return routedTask === 'ocr';
+    } finally {
+      AIService.route = origRoute;
+    }
+  });
+  check('Đọc đơn thuốc tạo lịch nhắc (extractSmartReminders) dùng chung AI đọc hồ sơ (ocr), không gọi tác vụ tra cứu trả phí', smartReminderUsesOcr);
 
   console.log('\n[Cuộn về đầu trang khi chuyển view / đổi tab / mở lại modal]');
   await page.evaluate(() => window.scrollTo(0, 300));

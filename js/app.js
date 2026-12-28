@@ -2714,17 +2714,22 @@ function setupEventListeners() {
         const hasPartialBatches = st.totalBatches > 1 && st.batchesDoneCount > 0 && st.batchesDoneCount < st.totalBatches;
         const batchBadge = st.totalBatches > 1 ? ` (${st.batchesDoneCount}/${st.totalBatches} đợt — ${st.imagesDoneCount}/${st.totalImages} ảnh)` : '';
 
+        const fmtErr = (msg) => {
+            const clean = String(msg || '').trim().replace(/\.+$/, '');
+            return clean ? ' — ' + esc(clean) : '';
+        };
+
         const step1Line = st.autofillOk
             ? (st.autofillTruncated
                 ? `⚠️ <b>Bước 1 (Điền thông tin hồ sơ${batchBadge}):</b> Bị AI cắt giữa chừng (MAX_TOKENS) — dữ liệu có thể còn thiếu.`
                 : `✅ <b>Bước 1 (Điền thông tin hồ sơ${batchBadge}):</b> Hoàn tất.`)
-            : `❌ <b>Bước 1 (Điền thông tin hồ sơ${batchBadge}):</b> Chưa hoàn tất${st.autofillError ? ' — ' + esc(st.autofillError) : ''}.`;
+            : `❌ <b>Bước 1 (Điền thông tin hồ sơ${batchBadge}):</b> Chưa hoàn tất${fmtErr(st.autofillError)}.`;
 
         const step2Line = st.reportOk
             ? (st.reportTruncated
                 ? '⚠️ <b>Bước 2 (Báo cáo đánh giá AI):</b> Bị AI cắt giữa chừng (MAX_TOKENS) — có thể thiếu đoạn cuối.'
                 : '✅ <b>Bước 2 (Báo cáo đánh giá AI):</b> Hoàn tất.')
-            : `❌ <b>Bước 2 (Báo cáo đánh giá AI):</b> Chưa hoàn tất${st.reportError ? ' — ' + esc(st.reportError) : ''}.`;
+            : `❌ <b>Bước 2 (Báo cáo đánh giá AI):</b> Chưa hoàn tất${fmtErr(st.reportError)}.`;
 
         const resumeLabel = hasPartialBatches
             ? `↻ Tiếp tục từ đợt ${st.batchesDoneCount + 1}/${st.totalBatches} (giữ ${st.imagesDoneCount} ảnh đã đọc)`
@@ -2914,6 +2919,7 @@ function setupEventListeners() {
                 batchesDone: {},
                 batchesTruncated: {},
                 mergedData: null,
+                preferTextReport: false,
                 reportDone: false,
                 reportMarkdown: '',
                 reportTruncated: false
@@ -2959,6 +2965,8 @@ function setupEventListeners() {
 
         const startedAt = Date.now();
         let stage = 1;
+        let stage2StartedAt = 0;
+        let stage2FallbackActive = false;
         let currentBatchIdx = 0;
         let currentBatchTimeoutSec = Math.round(AIService.computeTimeoutMs(batches[0].length) / 1000);
         let progress = Math.max(5, Math.round((countDoneBatches() / batches.length) * 50));
@@ -2984,12 +2992,19 @@ function setupEventListeners() {
                     }
                 }
             } else {
+                const stage2Elapsed = stage2StartedAt ? Math.floor((Date.now() - stage2StartedAt) / 1000) : 0;
                 if (progress < 95) progress = Math.min(95, progress + 1.8);
                 loadingText.innerText = `Bước 2/2: Đã điền form xong! Đang tạo Báo cáo Đánh giá... (${elapsedSec}s)`;
                 if (loadingSubtext) {
-                    loadingSubtext.innerText = batches.length > 1
-                        ? `Đang tổng hợp báo cáo từ toàn bộ ${base64Images.length} trang đã đọc...`
-                        : 'Thông tin cơ bản đã được điền vào form bên dưới. Đang viết báo cáo chi tiết...';
+                    if (stage2FallbackActive) {
+                        loadingSubtext.innerText = 'Kết nối gửi lại ảnh bị gián đoạn — đang tự chuyển sang tạo báo cáo nhanh từ dữ liệu Bước 1...';
+                    } else if (batches.length > 1 || cp.preferTextReport) {
+                        loadingSubtext.innerText = `Đang tổng hợp báo cáo từ toàn bộ ${base64Images.length} trang đã đọc...`;
+                    } else if (stage2Elapsed >= 30) {
+                        loadingSubtext.innerText = 'AI đang viết báo cáo chi tiết (nếu mạng chậm sẽ tự chuyển sang chế độ tổng hợp nhanh)...';
+                    } else {
+                        loadingSubtext.innerText = 'Thông tin cơ bản đã được điền vào form bên dưới. Đang viết báo cáo chi tiết...';
+                    }
                 }
             }
             loadingBar.style.width = Math.round(progress) + '%';
@@ -3116,22 +3131,40 @@ function setupEventListeners() {
 
         if (shouldRunStep2 && !reportOk) {
             stage = 2;
+            stage2StartedAt = Date.now();
+            stage2FallbackActive = false;
             progress = Math.max(progress, 52);
             updateProgressUI();
 
             try {
-                if (batches.length > 1 && cp.mergedData) {
-                    // Hồ sơ nhiều trang (>4 ảnh): tổng hợp báo cáo từ toàn bộ dữ liệu đã trích xuất ở Bước 1 (rất nhanh & không lỗi tải lại ảnh)
+                if ((batches.length > 1 || cp.preferTextReport) && cp.mergedData) {
+                    // Hồ sơ nhiều trang (>4 ảnh) hoặc sau khi gửi lại ảnh bị rớt mạng:
+                    // tổng hợp báo cáo từ toàn bộ dữ liệu đã trích xuất ở Bước 1 (rất nhanh & nhẹ).
                     reportMarkdown = await AIService.generateComprehensiveReportFromData(cp.mergedData, base64Images.length, {
                         signal: controller.signal,
                         metaOut: reportMeta
                     });
                 } else {
-                    reportMarkdown = await AIService.generateComprehensiveReport(base64Images, 'gemini', {
-                        signal: controller.signal,
-                        metaOut: reportMeta,
-                        timeoutMs: AIService.computeTimeoutMs(base64Images.length)
-                    });
+                    try {
+                        reportMarkdown = await AIService.generateComprehensiveReport(base64Images, 'gemini', {
+                            signal: controller.signal,
+                            metaOut: reportMeta,
+                            timeoutMs: AIService.computeTimeoutMs(base64Images.length)
+                        });
+                    } catch (imgErr) {
+                        if ((imgErr && imgErr.isCancelled) || isStale()) throw imgErr;
+                        const canFallbackToText = !!(imgErr && (imgErr.isNetwork || imgErr.isTimeout) && autofillOk && cp.mergedData);
+                        if (!canFallbackToText) throw imgErr;
+                        console.warn('Bước 2 gửi lại ảnh bị gián đoạn/timeout — tự động chuyển sang tạo báo cáo từ dữ liệu Bước 1:', imgErr.message);
+                        cp.preferTextReport = true;
+                        stage2FallbackActive = true;
+                        Object.keys(reportMeta).forEach(k => delete reportMeta[k]);
+                        updateProgressUI();
+                        reportMarkdown = await AIService.generateComprehensiveReportFromData(cp.mergedData, base64Images.length, {
+                            signal: controller.signal,
+                            metaOut: reportMeta
+                        });
+                    }
                 }
                 if (isStale()) return;
                 reportOk = true;

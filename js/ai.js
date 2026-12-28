@@ -290,11 +290,12 @@ const AIService = {
      * @param {{temperature?:number,json?:boolean,images?:string[]|string|null}} [opts]
      */
     async route(task, prompt, opts = {}) {
-        const { temperature = 0.3, json = false, images = null, signal = null, metaOut = null } = opts;
+        const { temperature = 0.3, json = false, images = null, signal = null, metaOut = null, noThinking = false } = opts;
         const hasImages = !!images && (!Array.isArray(images) || images.length > 0);
         const imageCount = hasImages ? (Array.isArray(images) ? images.length : 1) : 0;
         const timeoutMs = opts.timeoutMs || this.computeTimeoutMs(imageCount);
         return this._run(task, async (ctx) => {
+            ctx.noThinking = !!noThinking;
             let text;
             switch (ctx.provider) {
                 case 'openai':
@@ -386,10 +387,11 @@ const AIService = {
         };
         if (isJson) {
             body.generationConfig.responseMimeType = "application/json";
-            // Tác vụ trích xuất JSON (OCR) không cần suy luận dài: tắt thinking trên các model Flash để tăng tốc 3-5 lần và tránh timeout.
-            if (/flash/i.test(model)) {
-                body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
-            }
+        }
+        // Tác vụ trích xuất JSON (OCR) và tạo báo cáo nhanh không cần suy luận thinking dài:
+        // tắt thinking trên các model Flash để tăng tốc 3-5 lần và tránh treo/rớt kết nối trên mobile.
+        if ((isJson || (ctx && ctx.noThinking)) && /flash/i.test(model)) {
+            body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
         }
 
         let attempts = 0;
@@ -697,7 +699,14 @@ Chú ý: Trình bày nội dung cực kỳ chuyên nghiệp, dễ hiểu cho b�
         // overrideModel được giữ lại để tương thích cũ; nhà cung cấp/mô hình thực tế do Cài đặt AI (tác vụ "Quét thông minh") quyết định.
         // temperature thấp (0.1): báo cáo tổng hợp SỐ LIỆU y khoa cần nhất quán/trung thực với dữ liệu gốc.
         const meta = (opts && opts.metaOut && typeof opts.metaOut === 'object') ? opts.metaOut : {};
-        const result = await this.route('ocr', prompt, { temperature: 0.1, images: base64Files, signal: opts.signal || null, metaOut: meta });
+        const result = await this.route('ocr', prompt + this.getLanguagePromptInstruction(), {
+            temperature: 0.1,
+            images: base64Files,
+            signal: opts.signal || null,
+            metaOut: meta,
+            timeoutMs: opts.timeoutMs,
+            noThinking: true
+        });
         // Clean markdown block wrapper if AI mistakenly wraps standard text in ```markdown
         let cleanResult = result.trim();
         if (cleanResult.startsWith("```")) {
@@ -743,7 +752,13 @@ Yêu cầu định dạng báo cáo (Sử dụng Markdown rõ ràng, đẹp mắ
 4. Tài Liệu Tham Khảo: Cung cấp các nguồn/từ khóa tham khảo y khoa đáng tin cậy để bệnh nhân tìm hiểu thêm.`;
 
         const meta = (opts && opts.metaOut && typeof opts.metaOut === 'object') ? opts.metaOut : {};
-        const result = await this.route('ocr', prompt + this.getLanguagePromptInstruction(), { temperature: 0.1, signal: opts.signal || null, metaOut: meta });
+        const result = await this.route('ocr', prompt + this.getLanguagePromptInstruction(), {
+            temperature: 0.1,
+            signal: opts.signal || null,
+            metaOut: meta,
+            timeoutMs: opts.timeoutMs,
+            noThinking: true
+        });
         let cleanResult = result.trim();
         if (cleanResult.startsWith("```")) {
             cleanResult = cleanResult.replace(/^```(markdown)?\s*/i, "").replace(/\s*```$/i, "");
@@ -997,8 +1012,8 @@ Chú ý:
 
         try {
             let resText = '';
-            // Trích xuất lịch uống thuốc & tái khám là tác vụ trích xuất JSON nhẹ (không cần model suy luận sâu/trả phí)
-            resText = await this.route('search', prompt, { temperature: 0.1, json: true });
+            // Trích xuất lịch uống thuốc & tái khám dùng chung AI đọc hồ sơ ('ocr') — trích xuất JSON nhẹ, không dùng AI tra cứu/phân tích trả phí
+            resText = await this.route('ocr', prompt, { temperature: 0.1, json: true });
 
             let cleanResult = resText.trim();
             if (cleanResult.startsWith("```json")) cleanResult = cleanResult.replace(/^```json/, "");
