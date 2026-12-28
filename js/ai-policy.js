@@ -236,12 +236,24 @@ const AIConfig = {
         if (forVision && p.visionModel) return [p.visionModel];
         const list = p.models.slice();
         const custom = (DataManager.getSettings().customModels || {})[provider] || [];
+        const deprecated = (provider === 'gemini' && typeof DataManager !== 'undefined' && Array.isArray(DataManager.DEPRECATED_GEMINI_MODELS))
+            ? new Set(DataManager.DEPRECATED_GEMINI_MODELS)
+            : null;
         custom.forEach(id => {
-            if (!list.some(m => m.id === id)) {
-                list.push({ id, label: id, paid: this.guessPaid(provider, id), tier: /pro|reason|opus|sonnet|4o$|plus/i.test(id) ? 'pro' : 'fast' });
-            }
+            if (!id || list.some(m => m.id === id)) return;
+            if (provider === 'gemini' && ((deprecated && deprecated.has(id)) || /^gemini-[12]\./i.test(id))) return;
+            const paid = this.guessPaid(provider, id);
+            const tier = (provider === 'gemini' && paid) || /pro|reason|opus|sonnet|4o$|plus|^o[134]/i.test(id) ? 'pro' : 'fast';
+            list.push({ id, label: id, paid, tier });
         });
         return list;
+    },
+    /** Mô hình phát hành chính thức ổn định (không phải bản preview/exp/codename nội bộ hay snapshot ngày). */
+    isStableRelease(id) {
+        const s = String(id || '');
+        if (/(^|[-_])(exp|experimental|preview|thinking|test|beta|alpha|hydrogen|helium|neon|carbon|learnlm|tuning)(\b|[-_])/i.test(s)) return false;
+        if (/-\d{2}-\d{2}\b|-\d{6,}/.test(s)) return false;
+        return true;
     },
     /** Số phiên bản trong tên mô hình ("gemini-3.1-pro" -> 3.1, "claude-sonnet-5-5" -> 5.5). Không có số (vd. "-latest") -> 0. */
     versionRank(id) {
@@ -253,9 +265,9 @@ const AIConfig = {
     sortNewest(ids) {
         return ids.slice().sort((a, b) => (this.versionRank(b) - this.versionRank(a)) || (a < b ? -1 : a > b ? 1 : 0));
     },
-    /** Mô hình có phiên bản cao nhất trong danh sách (bỏ qua bản thử nghiệm "exp" nếu còn lựa chọn khác; hòa thì giữ cái đứng trước). */
+    /** Mô hình có phiên bản cao nhất trong danh sách (ưu tiên bản chính thức ổn định; hòa thì giữ cái đứng trước). */
     newest(list) {
-        const stable = list.filter(m => !/(^|[-_])exp(\b|[-_])/i.test(m.id));
+        const stable = list.filter(m => this.isStableRelease(m.id));
         const pool = stable.length ? stable : list;
         return pool.reduce((best, m) => (!best || this.versionRank(m.id) > this.versionRank(best.id) ? m : best), null);
     },
@@ -278,9 +290,11 @@ const AIConfig = {
         const provider = order.find(p => this.hasKey(p)) || order[0];
         const keys = this.getKeys(provider);
         const models = this.getModelsOf(provider, def.vision);
-        // Trong nhóm phù hợp, lấy mô hình có số phiên bản CAO NHẤT (mô hình mới tải về cũng được xét).
+        // Trong nhóm phù hợp, lấy mô hình ổn định có số phiên bản CAO NHẤT.
+        // Riêng tác vụ sâu (deep): chỉ tự chọn mô hình Pro trả phí khi API trả phí đang dùng được (chưa khóa/chạm trần), hoặc không có key miễn phí.
         let pick;
-        if (def.deep && keys.paid) pick = this.newest(models.filter(m => m.tier === 'pro')) || models[0];
+        const canUsePaidPro = this.paidUsable(provider) || (!keys.free && !!keys.paid);
+        if (def.deep && canUsePaidPro) pick = this.newest(models.filter(m => m.tier === 'pro')) || models[0];
         else if (keys.free || !keys.paid) pick = this.newest(models.filter(m => !m.paid)) || this.newest(models.filter(m => m.tier === 'fast')) || models[0];
         else pick = this.newest(models.filter(m => m.tier === 'fast')) || models[0];
         return { provider, model: pick.id, paidOnly: !!pick.paid, auto: true, vision: !!def.vision };
@@ -498,12 +512,26 @@ const AIConfig = {
      * { keys:[{key, state}], available:[key chưa hết], allExhausted, earliest: trạng thái phục hồi sớm nhất }.
      */
     freePool(provider, model, now = Date.now()) {
-        const keys = this.activeKeys(provider, false).map(k => ({ key: k, state: this.getFreeState(provider, model, now, k.id) }));
-        const available = keys.filter(x => !x.state.exhausted).map(x => x.key);
+        const keys = this.activeKeys(provider, false).map((k, idx) => ({ key: k, state: this.getFreeState(provider, model, now, k.id), idx }));
+        // Xoay vòng đều tải giữa nhiều key miễn phí: ưu tiên key có ít lượt gọi nhất trong ngày để nhân bội hạn mức RPM/RPD.
+        const available = keys
+            .filter(x => !x.state.exhausted)
+            .sort((a, b) => ((a.state.calls || 0) - (b.state.calls || 0)) || (a.idx - b.idx))
+            .map(x => x.key);
         const blocked = keys.filter(x => x.state.exhausted).map(x => x.state);
         // Chỉ khi mọi key đều hết thì mới cần "phục hồi sớm nhất"; ưu tiên loại giới hạn theo ngày (nặng hơn) làm đại diện nếu có.
         const earliest = blocked.slice().sort((a, b) => a.resetAt - b.resetAt)[0] || null;
         return { keys, available, allExhausted: keys.length > 0 && available.length === 0, earliest };
+    },
+    /** Tìm một mô hình MIỄN PHÍ khác (cùng AI, phù hợp tác vụ) vẫn còn hạn mức miễn phí để gợi ý chuyển nhanh khi mô hình hiện tại hết hạn mức. */
+    alternateFreeModel(task, provider, currentModel, now = Date.now()) {
+        const def = this.TASKS.find(t => t.id === task) || { vision: false };
+        if (!this.PROVIDERS[provider] || !this.PROVIDERS[provider].freeSlot) return null;
+        if (!this.activeKeys(provider, false).length) return null;
+        const candidates = this.getModelsOf(provider, def.vision)
+            .filter(m => !m.paid && m.id !== currentModel && this.isStableRelease(m.id));
+        const usable = candidates.filter(m => !this.freePool(provider, m.id, now).allExhausted);
+        return this.newest(usable) || usable[0] || null;
     },
     /** Ghi nhận API miễn phí vừa hết hạn mức của (AI, mô hình) và tính mốc phục hồi theo đúng kiểu giới hạn. */
     markFreeExhausted(provider, model, info, now = Date.now(), keyId) {

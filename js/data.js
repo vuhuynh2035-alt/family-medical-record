@@ -205,16 +205,40 @@ const DataManager = {
      */
     migrateDeprecatedGeminiModel() {
         const settings = this.getSettings();
-        const m = settings.geminiModel;
-        // Tự động nâng cấp nếu model nằm trong danh sách khai tử hoặc thuộc thế hệ cũ < 3.0 (1.x, 2.x)
-        const isOldVersion = m && (this.DEPRECATED_GEMINI_MODELS.includes(m) || /^gemini-[12]./.test(m));
-        if (isOldVersion) {
+        const isDeprecated = (id) => !!id && (this.DEPRECATED_GEMINI_MODELS.includes(id) || /^gemini-[12]\./i.test(id));
+        const patch = {};
+        let changed = false;
+
+        if (isDeprecated(settings.geminiModel)) {
             const oldModel = settings.geminiModel;
-            this.saveSettings({ geminiModel: 'gemini-3.0-flash' });
+            patch.geminiModel = 'gemini-3.0-flash';
+            changed = true;
             console.warn(`Model Gemini "${oldModel}" đã ngừng hoạt động — đã tự động chuyển sang "gemini-3.0-flash".`);
-            return true;
         }
-        return false;
+        if (settings.aiTasks && typeof settings.aiTasks === 'object') {
+            const nextTasks = Object.assign({}, settings.aiTasks);
+            let tasksChanged = false;
+            Object.keys(nextTasks).forEach(t => {
+                const v = String(nextTasks[t] || '');
+                if (v.startsWith('gemini|') && isDeprecated(v.slice(7))) {
+                    nextTasks[t] = 'auto';
+                    tasksChanged = true;
+                }
+            });
+            if (tasksChanged) {
+                patch.aiTasks = nextTasks;
+                changed = true;
+            }
+        }
+        if (settings.customModels && Array.isArray(settings.customModels.gemini)) {
+            const cleanGemini = settings.customModels.gemini.filter(id => !isDeprecated(id));
+            if (cleanGemini.length !== settings.customModels.gemini.length) {
+                patch.customModels = Object.assign({}, settings.customModels, { gemini: cleanGemini });
+                changed = true;
+            }
+        }
+        if (changed) this.saveSettings(patch);
+        return changed;
     },
 
 
@@ -442,6 +466,9 @@ const DataManager = {
                     canvas.width = width;
                     canvas.height = height;
                     const ctx = canvas.getContext('2d');
+                    // Tô nền trắng trước khi xuất JPEG để ảnh PNG trong suốt không bị biến thành nền đen làm hỏng nhận diện chữ (OCR)
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(0, 0, width, height);
                     ctx.drawImage(img, 0, 0, width, height);
                     const compressed = canvas.toDataURL('image/jpeg', 0.8);
                     

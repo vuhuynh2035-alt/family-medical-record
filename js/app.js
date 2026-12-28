@@ -464,70 +464,30 @@ const OnboardingWizard = {
         }
 
         // Step 4: Save individual API keys
-        const saveGeminiBtn = document.getElementById('btn-wizard-save-gemini-key');
-        if (saveGeminiBtn) {
-            saveGeminiBtn.addEventListener('click', () => {
-                const keyInput = document.getElementById('wizard-input-gemini-key');
+        const bindWizardKeySave = (btnId, inputId, provider, slot, label) => {
+            const btn = document.getElementById(btnId);
+            if (!btn) return;
+            btn.addEventListener('click', () => {
+                const keyInput = document.getElementById(inputId);
                 const key = keyInput ? keyInput.value.trim() : '';
                 if (key) {
-                    DataManager.saveSettings(AIConfig.keyPatch('gemini', 'free', key));
-                    const inputMainKey = document.getElementById('input-api-key');
-                    if (inputMainKey) inputMainKey.value = key;
-                    showToast('Đã lưu Google Gemini API Key!');
+                    DataManager.saveSettings(AIConfig.keyPatch(provider, slot, key));
+                    AISettingsUI.render();
+                    showToast(`Đã lưu ${label} API Key!`);
                 }
             });
-        }
-
-        const saveOpenaiBtn = document.getElementById('btn-wizard-save-openai-key');
-        if (saveOpenaiBtn) {
-            saveOpenaiBtn.addEventListener('click', () => {
-                const keyInput = document.getElementById('wizard-input-openai-key');
-                const key = keyInput ? keyInput.value.trim() : '';
-                if (key) {
-                    DataManager.saveSettings(AIConfig.keyPatch('openai', 'paid', key));
-                    const inputMainKey = document.getElementById('input-openai-key');
-                    if (inputMainKey) inputMainKey.value = key;
-                    showToast('Đã lưu OpenAI API Key!');
-                }
-            });
-        }
-
-        const saveZhipuBtn = document.getElementById('btn-wizard-save-zhipu-key');
-        if (saveZhipuBtn) {
-            saveZhipuBtn.addEventListener('click', () => {
-                const keyInput = document.getElementById('wizard-input-zhipu-key');
-                const key = keyInput ? keyInput.value.trim() : '';
-                if (key) {
-                    DataManager.saveSettings(AIConfig.keyPatch('zhipu', 'free', key));
-                    const inputMainKey = document.getElementById('input-zhipu-key');
-                    if (inputMainKey) inputMainKey.value = key;
-                    showToast('Đã lưu Zhipu AI API Key!');
-                }
-            });
-        }
-
-        const saveDeepseekBtn = document.getElementById('btn-wizard-save-deepseek-key');
-        if (saveDeepseekBtn) {
-            saveDeepseekBtn.addEventListener('click', () => {
-                const keyInput = document.getElementById('wizard-input-deepseek-key');
-                const key = keyInput ? keyInput.value.trim() : '';
-                if (key) {
-                    DataManager.saveSettings(AIConfig.keyPatch('deepseek', 'paid', key));
-                    const inputMainKey = document.getElementById('input-deepseek-key');
-                    if (inputMainKey) inputMainKey.value = key;
-                    showToast('Đã lưu DeepSeek API Key!');
-                }
-            });
-        }
+        };
+        bindWizardKeySave('btn-wizard-save-gemini-key', 'wizard-input-gemini-key', 'gemini', 'free', 'Google Gemini');
+        bindWizardKeySave('btn-wizard-save-openai-key', 'wizard-input-openai-key', 'openai', 'paid', 'OpenAI');
+        bindWizardKeySave('btn-wizard-save-zhipu-key', 'wizard-input-zhipu-key', 'zhipu', 'free', 'Zhipu AI');
+        bindWizardKeySave('btn-wizard-save-deepseek-key', 'wizard-input-deepseek-key', 'deepseek', 'paid', 'DeepSeek');
 
         // Step 4: Activity assignment dropdowns
         const wizOcr = document.getElementById('wizard-select-ocr');
         if (wizOcr) {
             wizOcr.addEventListener('change', () => {
-                const val = wizOcr.value;
-                AIConfig.setTaskProvider('ocr', val);
-                const selOcr = document.getElementById('input-ai-provider-ocr');
-                if (selOcr) selOcr.value = val;
+                AIConfig.setTaskProvider('ocr', wizOcr.value);
+                AISettingsUI.render();
                 showToast('Đã cập nhật AI Quét ảnh (OCR)!');
             });
         }
@@ -537,14 +497,7 @@ const OnboardingWizard = {
             wizAssessment.addEventListener('change', () => {
                 const val = wizAssessment.value;
                 ['assessment', 'search', 'trend', 'chat'].forEach(t => AIConfig.setTaskProvider(t, val));
-                const selAssessment = document.getElementById('input-ai-provider-assessment');
-                const selSearch = document.getElementById('input-ai-provider-search');
-                const selTrend = document.getElementById('input-ai-provider-trend');
-                const selChat = document.getElementById('input-ai-provider-chat');
-                if (selAssessment) selAssessment.value = val;
-                if (selSearch) selSearch.value = val;
-                if (selTrend) selTrend.value = val;
-                if (selChat) selChat.value = val;
+                AISettingsUI.render();
                 showToast('Đã cập nhật AI Phân tích bệnh án & Tư vấn!');
             });
         }
@@ -703,6 +656,7 @@ const OnboardingWizard = {
 
 const CURRENT_APP_VERSION = 'v2.9.119';
 const APP_CHANGELOG = {
+    'latest': '• Tăng tốc Quét AI & tạo Báo cáo đánh giá (Bước 2), tự động chuyển sang chế độ tổng hợp nhanh khi đường truyền gửi ảnh bị gián đoạn.\n• Tối ưu tiết kiệm API Key & hạn mức miễn phí: tự động xoay vòng đều tải giữa nhiều key miễn phí, tự nghỉ ngắn rồi thử lại khi chạm giới hạn tần suất (RPM), gợi ý chuyển nhanh sang mô hình miễn phí khác còn hạn mức và bỏ qua gọi AI thừa khi lưu hồ sơ không có đơn thuốc.\n• Đọc đơn thuốc tạo lịch nhắc dùng chung AI đọc hồ sơ (miễn phí), không gọi sang tác vụ tra cứu trả phí.\n• Tăng tốc khởi động ứng dụng và dọn dẹp mã nguồn.',
     'v2.9.107': '• Sửa lỗi ứng dụng tự tải lại liên tục khi mở (Service Worker chiếm quyền điều khiển rồi bắt trình duyệt reload).\n• Tải mã nguồn từ mạng trước, chỉ dùng bản nhớ tạm khi mất mạng — tránh kẹt một bản JavaScript cũ làm trang không chạy.\n• Thanh báo có bản cập nhật không còn che nút Lưu ở các hộp thoại.',
     'v2.9.105': '• Phục hồi giao diện chuẩn (v2.9.91): Màn hình nhỏ (điện thoại thông thường) hiển thị 1 cột rộng rãi, dễ nhìn; Màn hình lớn (máy tính bảng, PC, điện thoại màn hình gập mở rộng) tự động hiển thị 2 cột cân đối, đẹp mắt.\n• Phục hồi thanh Header với các nút Chuông, Trợ giúp, Cài đặt và Tắt app trên cùng 1 hàng gọn gàng, không bị tràn hay mất nút.',
     'v2.9.104': '• Khắc phục hoàn toàn sự cố nút "Đã nắm rõ" trong Thông báo hệ thống: Khi bấm "Đã nắm rõ", thông báo sẽ biến mất ngay lập tức và tự động thu gọn vào mục đã đọc, không còn hiển thị lặp lại.\n• Tối ưu hóa huy hiệu (badge) thông báo và đồng bộ trạng thái đọc trên mọi thiết bị.',
@@ -906,23 +860,22 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     });
 
-    // Tự động đồng bộ số phiên bản từ sw.js để tránh quên cập nhật giao diện
-    try {
-        const swText = await fetch('sw.js?t=' + Date.now()).then(r => r.text());
+    // Tự động đồng bộ số phiên bản từ sw.js ở chế độ chạy nền (không chặn luồng khởi tạo giao diện & không ghi đè toàn bộ innerHTML của #modal-settings)
+    fetch('sw.js?t=' + Date.now()).then(r => r.text()).then(swText => {
         const match = swText.match(/const SW_VERSION\s*=\s*['"](v[^'"]+)['"]/);
         if (match && match[1]) {
             const version = match[1];
-            document.querySelectorAll('.version-tag').forEach(el => el.textContent = version);
-            
-            // Cập nhật text trong modal Settings (ví dụ: Phiên bản v2.2.6)
-            const settingsContent = document.getElementById('modal-settings')?.innerHTML;
-            if (settingsContent) {
-                document.getElementById('modal-settings').innerHTML = settingsContent.replace(/Phiên bản <strong>v[^<]+<\/strong>/, `Phiên bản <strong>${version}</strong>`);
-            }
+            document.querySelectorAll('.version-tag').forEach(el => { el.textContent = version; });
+            document.querySelectorAll('#modal-settings strong').forEach(el => {
+                if (/^v\d+\.\d+\.\d+/.test((el.textContent || '').trim())) {
+                    el.textContent = version;
+                }
+            });
+            updateSystemNotificationBadge();
         }
-    } catch (e) {
+    }).catch(e => {
         console.warn("Không thể tự động đồng bộ phiên bản", e);
-    }
+    });
 
     initDashboard();
     setupEventListeners();
@@ -991,8 +944,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
-    // Chuyển cấu hình AI kiểu cũ (nhà cung cấp theo từng tác vụ) sang kiểu mới — phải chạy TRƯỚC mọi lần lưu cài đặt khác.
+    // Chuyển cấu hình AI kiểu cũ & tự động dọn/nâng cấp model Gemini đã ngừng hỗ trợ — phải chạy TRƯỚC mọi lần lưu cài đặt khác.
     DataManager.migrateAiSettings();
+    DataManager.migrateDeprecatedGeminiModel();
 
     // Load Settings
     const settings = DataManager.getSettings();
@@ -1030,10 +984,14 @@ document.addEventListener('DOMContentLoaded', async () => {
 });
 
 
+function getChangelogForVersion(ver) {
+    return APP_CHANGELOG[ver] || APP_CHANGELOG.latest || '';
+}
+
 function getSystemNotificationCount() {
     let count = 0;
     const runningVer = getRunningAppVersion();
-    if (localStorage.getItem('last_seen_changelog') !== runningVer && APP_CHANGELOG[runningVer]) {
+    if (localStorage.getItem('last_seen_changelog') !== runningVer && getChangelogForVersion(runningVer)) {
         count += 1;
     }
     try {
@@ -1066,9 +1024,10 @@ function loadSystemNotifications() {
     
     notifList.innerHTML = '';
     const runningVer = getRunningAppVersion();
-    const isNewChangelog = localStorage.getItem('last_seen_changelog') !== runningVer && !!APP_CHANGELOG[runningVer];
-    const changelogText = APP_CHANGELOG[runningVer] || APP_CHANGELOG[CURRENT_APP_VERSION] || 'Cập nhật hệ thống tối ưu hóa giao diện và dịch vụ AI.';
-    const listHtml = '<ul style="margin: 0; padding-left: 20px; font-size: 13px; color: var(--text-color); margin-bottom: 12px; line-height: 1.5;">' + changelogText.split('\n').map(line => '<li style="margin-bottom: 6px;">' + line.replace('• ', '') + '</li>').join('') + '</ul>';
+    const matchedChangelog = getChangelogForVersion(runningVer);
+    const isNewChangelog = localStorage.getItem('last_seen_changelog') !== runningVer && !!matchedChangelog;
+    const changelogText = matchedChangelog || getChangelogForVersion(CURRENT_APP_VERSION) || 'Cập nhật hệ thống tối ưu hóa giao diện và dịch vụ AI.';
+    const listHtml = '<ul style="margin: 0; padding-left: 20px; font-size: 13px; color: var(--text-color); margin-bottom: 12px; line-height: 1.5;">' + changelogText.split('\n').map(line => '<li style="margin-bottom: 6px;">' + UI.escapeHtml(line.replace('• ', '')) + '</li>').join('') + '</ul>';
 
     // 1. Nếu có thông báo phiên bản MỚI chưa đọc -> Hiển thị thẻ thông báo nổi bật kèm nút "Đã nắm rõ"
     if (isNewChangelog) {
@@ -1123,19 +1082,20 @@ function loadSystemNotifications() {
         if (pending.length > 0) {
             let remListHtml = pending.slice(0, 5).map(r => {
                 const member = members.find(m => m.id === r.memberId);
-                const memName = member ? member.name : 'Thành viên';
+                const memName = UI.escapeHtml(member ? member.name : 'Thành viên');
+                const remTitle = UI.escapeHtml(r.title || 'Lịch nhắc');
                 const isOverdue = r.date && r.date < todayStr;
                 const isToday = r.date === todayStr;
                 return `
                     <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px dashed rgba(0,0,0,0.1); font-size: 13px;">
                         <div>
-                            <strong style="color: var(--primary-blue);">${memName}</strong>: ${r.title || 'Lịch nhắc'}
+                            <strong style="color: var(--primary-blue);">${memName}</strong>: ${remTitle}
                             <div style="font-size: 11px; color: ${isOverdue ? '#e74c3c' : (isToday ? '#d97706' : '#64748b')}; font-weight: 500;">
-                                ${isOverdue ? '⚠️ Quá hạn: ' : (isToday ? '🔔 Hôm nay: ' : '📅 Sắp tới: ')}${r.date || ''} ${r.time || ''}
+                                ${isOverdue ? '⚠️ Quá hạn: ' : (isToday ? '🔔 Hôm nay: ' : '📅 Sắp tới: ')}${UI.escapeHtml(r.date || '')} ${UI.escapeHtml(r.time || '')}
                             </div>
                         </div>
                         <label style="display: flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer; white-space: nowrap;">
-                            <input type="checkbox" class="chk-complete-reminder" data-id="${r.id}"> Xong
+                            <input type="checkbox" class="chk-complete-reminder" data-id="${UI.escapeHtml(r.id)}"> Xong
                         </label>
                     </div>
                 `;
@@ -2280,16 +2240,16 @@ function setupEventListeners() {
         closeModal('modal-record');
         reloadRecordsAndStats();
 
-        const hasTreatment = !!recordData.treatment;
-        const hasDisease = !!recordData.disease;
-        const hasNote = !!recordData.note;
         const isVaccine = recordData.type === 'Tiêm chủng' || 
                           (recordData.type && recordData.type.toLowerCase().includes('tiêm')) || 
                           (typeof AIService !== 'undefined' && AIService.findVaccineInfo(recordData.disease + ' ' + recordData.treatment + ' ' + recordData.symptoms));
+        const hasReminderContent = typeof AIService !== 'undefined' && AIService.hasExtractableReminderText
+            ? AIService.hasExtractableReminderText(recordData)
+            : !!(recordData.treatment || (recordData.disease && recordData.note));
         
-        if ((isVaccine || hasTreatment || (hasDisease && (hasNote || hasTreatment))) && typeof AIService !== 'undefined') {
+        if ((isVaccine || hasReminderContent) && typeof AIService !== 'undefined') {
             setTimeout(() => {
-                promptSmartRemindersModal(currentMemberId, recordData, isVaccine);
+                promptSmartRemindersModal(currentMemberId, recordData);
             }, 350);
         }
     });
@@ -2559,14 +2519,6 @@ function setupEventListeners() {
     document.getElementById('btn-select-pdf')?.addEventListener('click', (e) => {
         e.preventDefault();
         document.getElementById('record-pdf-input')?.click();
-    });
-
-    // Tương thích ngược với nút cũ nếu có
-    document.getElementById('btn-select-ocr-img')?.addEventListener('click', (e) => {
-        e.preventDefault();
-        const galleryInput = document.getElementById('record-gallery-input');
-        if (galleryInput) galleryInput.click();
-        else document.getElementById('record-image-input')?.click();
     });
 
     // Bắt sự kiện chọn file từ bất kỳ input nào
@@ -3787,41 +3739,17 @@ function setupEventListeners() {
         }
     });
 
-    document.getElementById('btn-delete-all-reminders')?.addEventListener('click', async () => {
-        if (await window.showConfirm('⚠️ Bạn có chắc chắn muốn XÓA TOÀN BỘ lịch hẹn của thành viên này? Hành động này không thể hoàn tác!')) {
-            DataManager.deleteAllReminders(currentMemberId);
-            reloadRecordsAndStats();
-            checkReminders();
-            showToast('Đã xóa toàn bộ lịch hẹn thành công!', 'success');
-        }
-    });
-
     // Dynamic Fields Logic
     document.getElementById('btn-add-dynamic-field').addEventListener('click', () => {
         addDynamicFieldRow();
     });
 
-    // Bắt sự kiện tắt chuông báo thức
-    document.getElementById('btn-stop-alarm')?.addEventListener('click', () => {
-        stopLoudBell();
-        document.getElementById('modal-alarm').classList.add('hidden');
-    });
-    document.getElementById('btn-alarm-close-top')?.addEventListener('click', () => {
-        stopLoudBell();
-        document.getElementById('modal-alarm').classList.add('hidden');
-    });
-    document.getElementById('btn-med-silence')?.addEventListener('click', () => {
-        stopLoudBell();
-        document.getElementById('modal-alarm').classList.add('hidden');
-        if (typeof showToast === 'function') showToast('Đã tắt chuông nhắc thuốc.');
-    });
-    // Bấm phím Escape để tắt chuông nhanh
+    // Bấm phím Escape để tắt chuông nhanh và chuyển tiếp hàng đợi báo thức (nếu có)
     document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
             const alarmModal = document.getElementById('modal-alarm');
             if (alarmModal && !alarmModal.classList.contains('hidden')) {
-                stopLoudBell();
-                alarmModal.classList.add('hidden');
+                closeModal('modal-alarm');
             }
         }
     });
@@ -4818,21 +4746,25 @@ function parseTimeToday(dateStr, t) {
 }
 
 function checkReminders() {
-    const allReminders = DataManager.getReminders();
+    // Trì hoãn thông báo/chuông nhắc khi màn hình khóa PIN hoặc hướng dẫn thiết lập lần đầu đang chặn giao diện
+    const pinLockEl = document.getElementById('modal-pin-lock');
+    const onboardingEl = document.getElementById('forced-pin-setup-screen');
+    if ((pinLockEl && !pinLockEl.classList.contains('hidden')) || (onboardingEl && !onboardingEl.classList.contains('hidden'))) {
+        return;
+    }
+
+    let allReminders = DataManager.getReminders();
     const now = new Date();
     
-    // Auto-delete logic: > 3 months (90 days) and either completed or overdue
+    // Tự động dọn lịch cũ > 3 tháng (90 ngày) đã hoàn thành hoặc đã qua hạn trong 1 lần ghi duy nhất
     const THREE_MONTHS_MS = 90 * 24 * 60 * 60 * 1000;
-    const toDeleteIds = [];
-    allReminders.forEach(rm => {
+    const keptReminders = allReminders.filter(rm => {
         const rmDate = new Date(rm.datetime);
-        if ((rm.completed || rmDate < now) && (now - rmDate > THREE_MONTHS_MS)) {
-            toDeleteIds.push(rm.id);
-        }
+        return !((rm.completed || rmDate < now) && (now - rmDate > THREE_MONTHS_MS));
     });
-    if (toDeleteIds.length > 0) {
-        toDeleteIds.forEach(id => DataManager.deleteReminder(id));
-        return checkReminders();
+    if (keptReminders.length !== allReminders.length) {
+        allReminders = keptReminders;
+        localStorage.setItem('family_reminders', JSON.stringify(allReminders));
     }
 
     const settings = DataManager.getSettings();

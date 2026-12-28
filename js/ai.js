@@ -12,6 +12,27 @@ const AIService = {
     // Thời gian chờ mặc định cho yêu cầu văn bản (120s). Với yêu cầu có ảnh, thời gian chờ tự động
     // co giãn theo số lượng ảnh: 90s + 25s × số ảnh (tối đa 300s = 5 phút).
     DEFAULT_TIMEOUT_MS: 120000,
+    // Bộ nhớ đệm ngắn hạn trong phiên (tối đa 30 kết quả tra cứu tĩnh) giúp tiết kiệm 100% token & hạn mức khi bấm xem lại cùng nội dung.
+    _responseCache: new Map(),
+    CACHE_MAX_ENTRIES: 30,
+
+    _getCached(key) {
+        if (!key || !this._responseCache.has(key)) return null;
+        const val = this._responseCache.get(key);
+        // Đưa lên cuối Map (LRU)
+        this._responseCache.delete(key);
+        this._responseCache.set(key, val);
+        return val;
+    },
+    _setCached(key, val) {
+        if (!key || !val) return;
+        if (this._responseCache.has(key)) this._responseCache.delete(key);
+        this._responseCache.set(key, val);
+        if (this._responseCache.size > this.CACHE_MAX_ENTRIES) {
+            const oldest = this._responseCache.keys().next().value;
+            this._responseCache.delete(oldest);
+        }
+    },
 
     /** Tính thời gian chờ (ms) tự động tăng theo số lượng ảnh/trang gửi lên AI. */
     computeTimeoutMs(imageCount = 0) {
@@ -173,7 +194,22 @@ const AIService = {
         }
         // API MIỄN PHÍ hết hạn mức
         const actions = [];
-        if (n.reason === 'declined') actions.push({ label: 'Cho phép dùng API trả phí tới lúc phục hồi', run: () => AIConfig.allowPaidUntilReset(p, n.model || plan.model) });
+        const curModel = n.model || plan.model;
+        const altFree = AIConfig.alternateFreeModel(task, p, curModel);
+        if (altFree) {
+            actions.push({
+                label: `Dùng mô hình miễn phí khác (${AIConfig.modelLabel(p, altFree.id)})`,
+                run: () => {
+                    const tasks = Object.assign({}, DataManager.getSettings().aiTasks, { [task]: `${p}|${altFree.id}` });
+                    DataManager.saveSettings({ aiTasks: tasks });
+                    if (typeof AISettingsUI !== 'undefined') AISettingsUI.renderTasks(tasks);
+                    if (typeof showToast === 'function') {
+                        showToast(`Đã chuyển «${taskLabel}» sang ${AIConfig.modelLabel(p, altFree.id)} (miễn phí). Bạn có thể bấm thực hiện lại ngay!`, 'success', 5000);
+                    }
+                }
+            });
+        }
+        if (n.reason === 'declined') actions.push({ label: 'Cho phép dùng API trả phí tới lúc phục hồi', run: () => AIConfig.allowPaidUntilReset(p, curModel) });
         if (n.reason === 'paidoff') actions.push({ label: `Bật API Key trả phí của ${prov.short}`, run: () => AISettingsUI.focusKeyRow(p, 'paid', 'on') });
         if (n.reason === 'nopaid') actions.push({ label: `Thêm API Key trả phí cho ${prov.short}`, run: () => AISettingsUI.focusKeyRow(p, 'paid', 'input') });
         if (n.reason !== 'short' && AIConfig.getKeys(p).paid && AIConfig.isCapReached(p)) actions.push(goCap);
@@ -223,9 +259,11 @@ const AIService = {
         let kind = null;
 
         if (!plan.paidOnly && freeKeys.length) {
-            // Thử lần lượt các key MIỄN PHÍ còn hạn mức (mỗi key có hạn mức riêng); key nào hết thì chuyển key kế tiếp.
+            // Thử lần lượt các key MIỄN PHÍ còn hạn mức (ưu tiên key ít dùng nhất trong ngày); key nào hết thì chuyển key kế tiếp.
             let pool = AIConfig.freePool(p, plan.model);
-            for (const k of pool.available) {
+            for (let idx = 0; idx < pool.available.length; idx++) {
+                const k = pool.available[idx];
+                const isLastFreeKey = idx === pool.available.length - 1;
                 checkCancelled();
                 try {
                     const out = await fn(mk('free', k));
@@ -234,6 +272,21 @@ const AIService = {
                 } catch (e) {
                     if (e && e.isCancelled) throw e;
                     if (!(e && e.isQuota)) throw e;
+                    // Nếu chỉ chạm giới hạn tần suất ngắn theo phút (<= 8s) ở key miễn phí cuối cùng -> tự nghỉ ngắn rồi thử lại 1 lần để không văng lỗi oan.
+                    const qi = e.quotaInfo || {};
+                    if (isLastFreeKey && qi.kind === 'minute' && qi.retryMs > 0 && qi.retryMs <= 8000) {
+                        await new Promise(r => setTimeout(r, qi.retryMs + 300));
+                        checkCancelled();
+                        try {
+                            const outRetry = await fn(mk('free', k));
+                            AIConfig.recordFreeUse(p, plan.model, Date.now(), k.id);
+                            return outRetry;
+                        } catch (e2) {
+                            if (e2 && e2.isCancelled) throw e2;
+                            if (!(e2 && e2.isQuota)) throw e2;
+                            e = e2;
+                        }
+                    }
                     AIConfig.markFreeExhausted(p, plan.model, e.quotaInfo, Date.now(), k.id);
                     console.warn(`[AI] Hết hạn mức miễn phí của ${prov.name} (${plan.model}, ${AIConfig.keyLabel(p, k.id)}).`);
                 }
@@ -294,7 +347,14 @@ const AIService = {
         const hasImages = !!images && (!Array.isArray(images) || images.length > 0);
         const imageCount = hasImages ? (Array.isArray(images) ? images.length : 1) : 0;
         const timeoutMs = opts.timeoutMs || this.computeTimeoutMs(imageCount);
-        return this._run(task, async (ctx) => {
+        const cacheKey = opts.cacheable && !hasImages
+            ? `${task}|${AIConfig.getRegion()}|${prompt}`
+            : '';
+        if (cacheKey) {
+            const cached = this._getCached(cacheKey);
+            if (cached) return cached;
+        }
+        const outText = await this._run(task, async (ctx) => {
             ctx.noThinking = !!noThinking;
             let text;
             switch (ctx.provider) {
@@ -326,6 +386,10 @@ const AIService = {
             }
             return text;
         }, { signal, timeoutMs });
+        if (cacheKey && outText && !(metaOut && metaOut.truncated)) {
+            this._setCached(cacheKey, outText);
+        }
+        return outText;
     },
 
     /** Gắn cờ lỗi "hết hạn mức" để _run biết cần chuyển sang API trả phí. */
@@ -869,7 +933,7 @@ Vui lòng cung cấp một bài viết tham khảo y khoa chi tiết, sử dụn
 
 Hãy viết với văn phong đồng cảm, khoa học, chính xác, nhưng dễ hiểu đối với người không có chuyên môn y tế. Nếu thông tin đầu vào chưa đủ để kết luận chắc chắn, hãy nói rõ đây chỉ là tham khảo và khuyên bệnh nhân gặp bác sĩ để có chẩn đoán chính xác.`;
 
-        return await this.route('search', prompt, { temperature: 0.2 });
+        return await this.route('search', prompt + this.getLanguagePromptInstruction(), { temperature: 0.2, cacheable: true });
     },
 
     /**
@@ -894,7 +958,7 @@ Các tính năng chính và nâng cấp mới nhất:
 Hãy trả lời câu hỏi của người dùng một cách ngắn gọn, dễ hiểu, thân thiện, và định dạng bằng Markdown (in đậm, danh sách) để dễ đọc:
 Câu hỏi của người dùng: "${userQuestion}"${langInstruction}`;
 
-        return await this.route('search', systemInstruction, { temperature: 0.2 });
+        return await this.route('chat', systemInstruction, { temperature: 0.2, noThinking: true, cacheable: true });
     },
 
     // 5. Phân tích thuốc chuyên sâu
@@ -963,10 +1027,33 @@ ${recordContext}
 Hãy giải thích SIÊU NGẮN GỌN (chỉ 2-3 câu) về chỉ số/thuật ngữ y khoa sau: "${keyword}".
 Không cần lời chào hỏi, đi thẳng vào giải thích ý nghĩa.`;
 
-        return await this.route('chat', prompt, { temperature: 0.2 });
+        return await this.route('chat', prompt + this.getLanguagePromptInstruction(), { temperature: 0.2, noThinking: true, cacheable: true });
+    },
+
+    /** Kiểm tra nhanh xem hồ sơ có đơn thuốc hoặc ghi chú hẹn tái khám đáng để gọi AI trích xuất lịch hay không (tránh tốn API vô ích). */
+    hasExtractableReminderText(recordData) {
+        if (!recordData) return false;
+        const clean = (s) => String(s || '').trim();
+        const treatment = clean(recordData.treatment);
+        const note = clean(recordData.note);
+        const noContentRe = /^(không|không có|không rõ|không ghi nhận|trống|none|n\/a|-|\.+)$/i;
+        const hasRealTreatment = treatment.length >= 4 && !noContentRe.test(treatment);
+        if (hasRealTreatment) return true;
+        // Không có đơn thuốc: chỉ gọi AI nếu phần ghi chú có dấu hiệu nhắc hẹn/ngày tháng tái khám
+        if (note.length >= 4 && !noContentRe.test(note)) {
+            return /(tái khám|khám lại|hẹn|lịch|xét nghiệm lại|siêu âm lại|kiểm tra lại|mũi\s*\d|nhắc lại|sau\s+\d+\s*(ngày|tuần|tháng|năm)|\b\d{1,2}[\/.-]\d{1,2}([\/.-]\d{2,4})?\b|\b20\d{2}-\d{2}-\d{2}\b)/i.test(note);
+        }
+        return false;
     },
 
     async extractSmartReminders(recordData) {
+        // Tiết kiệm hạn mức API: nếu không có đơn thuốc và không có dấu hiệu hẹn tái khám (hoặc chưa cấu hình key OCR) thì bỏ qua ngay, không gọi AI.
+        if (!this.hasExtractableReminderText(recordData)) {
+            return { medications: [], followups: [] };
+        }
+        if (typeof AIConfig !== 'undefined' && !AIConfig.hasAnyKey('ocr')) {
+            return null;
+        }
         const settings = DataManager.getSettings();
         const tMorning = settings.medTimeMorning || '08:00';
         const tNoon = settings.medTimeNoon || '12:00';
@@ -1377,7 +1464,7 @@ Hãy cung cấp một bài viết hướng dẫn chuyên sâu chi tiết bằng 
 
 Viết với văn phong khoa học, chuẩn y khoa, ân cần và dễ hiểu.`;
 
-        return await this.route('search', prompt, { temperature: 0.2 });
+        return await this.route('search', prompt + this.getLanguagePromptInstruction(), { temperature: 0.2, cacheable: true });
     }
 };
 

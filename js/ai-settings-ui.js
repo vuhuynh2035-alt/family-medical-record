@@ -756,12 +756,18 @@ const AISettingsUI = {
         };
         if (provider === 'gemini') {
             const out = [];
+            const deprecated = (typeof DataManager !== 'undefined' && Array.isArray(DataManager.DEPRECATED_GEMINI_MODELS))
+                ? new Set(DataManager.DEPRECATED_GEMINI_MODELS)
+                : new Set();
             let token = '';
             for (let page = 0; page < 10; page++) {
                 const j = await getJson(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200${token ? '&pageToken=' + encodeURIComponent(token) : ''}`, { 'x-goog-api-key': key });
                 (j.models || [])
-                    .filter(m => (m.supportedGenerationMethods || []).includes('generateContent') && /gemini/.test(m.name) && !/embed|tts|image|live|audio|robotics|computer/i.test(m.name))
-                    .forEach(m => out.push(m.name.replace('models/', '')));
+                    .filter(m => (m.supportedGenerationMethods || []).includes('generateContent') && /gemini/.test(m.name) && !/embed|tts|image|live|audio|robotics|computer|learnlm|aqa|tuning|veo|imagen/i.test(m.name))
+                    .forEach(m => {
+                        const id = m.name.replace('models/', '');
+                        if (!deprecated.has(id) && !/^gemini-[12]\./i.test(id)) out.push(id);
+                    });
                 token = j.nextPageToken || '';
                 if (!token) break;
             }

@@ -542,22 +542,125 @@ function check(name, condition) {
   });
   check('Bước 2 trên Gemini Flash tự tắt thinkingBudget=0 để tăng tốc và tránh treo/rớt kết nối ở 95%', step2NoThinkingOk);
 
-  // Kiểm tra extractSmartReminders (đọc đơn thuốc tạo lịch) dùng chung tác vụ 'ocr', không gọi 'search'
-  const smartReminderUsesOcr = await page.evaluate(async () => {
+  // Kiểm tra extractSmartReminders (đọc đơn thuốc tạo lịch) dùng chung tác vụ 'ocr', không gọi 'search' & bỏ qua gọi AI khi không có đơn thuốc/lịch hẹn
+  const smartReminderOpt = await page.evaluate(async () => {
     const origRoute = AIService.route;
+    let calls = 0;
     let routedTask = null;
     AIService.route = async (task) => {
+      calls += 1;
       routedTask = task;
       return JSON.stringify({ medications: [], followups: [] });
     };
     try {
+      // Hồ sơ chỉ có lời khuyên sinh hoạt chung -> KHÔNG gọi AI (tiết kiệm 100% lượt API)
+      const skipped = await AIService.extractSmartReminders({ date: '2026-12-29', treatment: '', note: 'Ăn nhiều rau xanh, uống đủ 2 lít nước mỗi ngày' });
+      const skippedZeroCalls = calls === 0 && Array.isArray(skipped.medications) && skipped.medications.length === 0;
+      // Hồ sơ có đơn thuốc thật -> gọi đúng tác vụ 'ocr'
       await AIService.extractSmartReminders({ date: '2026-12-29', treatment: 'Paracetamol 500mg sáng 1 tối 1' });
-      return routedTask === 'ocr';
+      return { skippedZeroCalls, usesOcr: calls === 1 && routedTask === 'ocr' };
     } finally {
       AIService.route = origRoute;
     }
   });
-  check('Đọc đơn thuốc tạo lịch nhắc (extractSmartReminders) dùng chung AI đọc hồ sơ (ocr), không gọi tác vụ tra cứu trả phí', smartReminderUsesOcr);
+  check('Hồ sơ không có đơn thuốc và không có lịch tái khám: bỏ qua gọi AI tạo lịch nhắc (tiết kiệm hạn mức API)', smartReminderOpt.skippedZeroCalls);
+  check('Đọc đơn thuốc tạo lịch nhắc (extractSmartReminders) dùng chung AI đọc hồ sơ (ocr), không gọi tác vụ tra cứu trả phí', smartReminderOpt.usesOcr);
+
+  // Kiểm tra tối ưu xoay vòng key miễn phí, tự thử lại RPM ngắn, chặn model thử nghiệm/codename ở Tự động, cache tra cứu & chữ cái avatar
+  const quotaAndPerfOpt = await page.evaluate(async () => {
+    const out = {};
+    const keep = localStorage.getItem('family_settings');
+    const realFetch = window.fetch;
+    try {
+      // 1. Xoay vòng đều tải giữa 2 key miễn phí
+      const usedKeys = [];
+      window.fetch = async (url, opt) => {
+        usedKeys.push(opt.headers['x-goog-api-key']);
+        return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }) };
+      };
+      DataManager.saveSettings({
+        aiRegion: 'vn',
+        aiTasks: { chat: 'auto', ocr: 'auto', assessment: 'auto', search: 'auto', trend: 'auto' },
+        aiFreeState: {},
+        aiKeyList: {
+          gemini: [
+            { id: 'f1', key: 'FREE-KEY-A', paid: false, off: false },
+            { id: 'f2', key: 'FREE-KEY-B', paid: false, off: false }
+          ]
+        }
+      });
+      await AIService.route('chat', 'cau 1');
+      await AIService.route('chat', 'cau 2');
+      out.roundRobinFreeKeys = usedKeys.join(',') === 'FREE-KEY-A,FREE-KEY-B';
+
+      // 2. Chạm giới hạn tần suất ngắn (retryDelay 1s) trên key miễn phí duy nhất -> tự chờ ngắn rồi thành công, không văng lỗi
+      let shortAttempts = 0;
+      window.fetch = async () => {
+        shortAttempts += 1;
+        if (shortAttempts === 1) {
+          return {
+            ok: false, status: 429,
+            json: async () => ({
+              error: {
+                status: 'RESOURCE_EXHAUSTED',
+                message: 'Quota exceeded per minute',
+                details: [{ retryDelay: '0.4s' }]
+              }
+            })
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: 'ok-after-short-wait' }] } }] }) };
+      };
+      DataManager.saveSettings({
+        aiFreeState: {},
+        aiKeyList: { gemini: [{ id: 'f1', key: 'FREE-ONLY', paid: false, off: false }] }
+      });
+      const retryRes = await AIService.route('chat', 'burst test');
+      out.shortRpmAutoRetry = retryRes === 'ok-after-short-wait' && shortAttempts === 2 && !AIConfig.getFreeState('gemini', 'gemini-3.0-flash', Date.now(), 'f1').exhausted;
+
+      // 3. Chế độ Tự động không chọn nhầm model codename/preview (vd gemini-4-hydrogen) & tự lùi về miễn phí khi đặt trần trả phí = 0
+      DataManager.saveSettings({
+        customModels: { gemini: ['gemini-4-hydrogen', 'gemini-3.5-pro-preview-06-05'] },
+        aiCaps: { gemini: 0 },
+        aiKeyList: {
+          gemini: [
+            { id: 'f1', key: 'FREE-1', paid: false, off: false },
+            { id: 'p1', key: 'PAID-1', paid: true, off: false }
+          ]
+        }
+      });
+      const pickChat = AIConfig.autoPick('chat', 'vn');
+      const pickAssessCapZero = AIConfig.autoPick('assessment', 'vn');
+      out.ignoresPreviewAndClosedPaid = pickChat.model === 'gemini-3.0-flash' && !pickChat.paidOnly
+        && pickAssessCapZero.model === 'gemini-3.0-flash' && !pickAssessCapZero.paidOnly;
+
+      // 4. Cache phiên cho tra cứu bệnh lặp lại
+      let searchFetchCalls = 0;
+      AIService._responseCache.clear();
+      window.fetch = async () => {
+        searchFetchCalls += 1;
+        return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: 'Bài viết tra cứu mẫu' }] } }] }) };
+      };
+      const s1 = await AIService.searchDiseaseInfo('Bệnh mẫu kiểm tra cache');
+      const s2 = await AIService.searchDiseaseInfo('Bệnh mẫu kiểm tra cache');
+      out.sessionCacheSavesCalls = s1 === 'Bài viết tra cứu mẫu' && s2 === s1 && searchFetchCalls === 1;
+
+      // 5. Avatar chữ cái đầu tách đúng theo khoảng trắng
+      const svgUrl = decodeURIComponent(UI.getAvatarUrl({ name: 'Nguyễn Văn An' }));
+      out.avatarInitialsFixed = svgUrl.includes('>VA<');
+    } finally {
+      window.fetch = realFetch;
+      AIService._responseCache.clear();
+      if (keep === null) localStorage.removeItem('family_settings');
+      else localStorage.setItem('family_settings', keep);
+    }
+    return out;
+  });
+  check('Nhiều key miễn phí: tự động xoay vòng chia đều tải giữa các key để nhân bội hạn mức RPM/RPD', quotaAndPerfOpt.roundRobinFreeKeys);
+  check('Giới hạn tần suất ngắn (burst RPM vài giây): tự nghỉ ngắn rồi thử lại thành công, không báo lỗi oan', quotaAndPerfOpt.shortRpmAutoRetry);
+  check('Chế độ Tự động: bỏ qua model thử nghiệm/codename (gemini-4-hydrogen) và tự lùi về miễn phí khi trần trả phí = 0', quotaAndPerfOpt.ignoresPreviewAndClosedPaid);
+  check('Bộ nhớ đệm phiên (cache): tra cứu lặp lại cùng nội dung không tốn thêm lượt gọi API', quotaAndPerfOpt.sessionCacheSavesCalls);
+  check('Avatar mặc định tách đúng 2 chữ cái đầu theo khoảng trắng (Nguyễn Văn An -> VA)', quotaAndPerfOpt.avatarInitialsFixed);
 
   console.log('\n[Cuộn về đầu trang khi chuyển view / đổi tab / mở lại modal]');
   await page.evaluate(() => window.scrollTo(0, 300));

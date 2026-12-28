@@ -72,7 +72,7 @@ const UI = {
         if (member && member.avatar) return member.avatar;
         // Tự vẽ ảnh chữ cái đầu bằng SVG nội tuyến — không gửi tên thành viên tới dịch vụ bên thứ ba.
         const label = ((member && (member.nickname || member.name)) || '?').trim();
-        const initials = (label.split(/s+/).filter(Boolean).slice(-2).map(w => Array.from(w)[0]).join('') || '?').toUpperCase();
+        const initials = (label.split(/\s+/).filter(Boolean).slice(-2).map(w => Array.from(w)[0]).join('') || '?').toUpperCase();
         let h = 0;
         for (const ch of label) h = (h * 31 + ch.codePointAt(0)) % 360;
         const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">' +
