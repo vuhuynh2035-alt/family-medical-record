@@ -654,7 +654,7 @@ const OnboardingWizard = {
     }
 };
 
-const CURRENT_APP_VERSION = 'v2.9.119';
+const CURRENT_APP_VERSION = 'v2.9.120';
 const APP_CHANGELOG = {
     'latest': '• Tăng tốc Quét AI & tạo Báo cáo đánh giá (Bước 2), tự động chuyển sang chế độ tổng hợp nhanh khi đường truyền gửi ảnh bị gián đoạn.\n• Tối ưu tiết kiệm API Key & hạn mức miễn phí: tự động xoay vòng đều tải giữa nhiều key miễn phí, tự nghỉ ngắn rồi thử lại khi chạm giới hạn tần suất (RPM), gợi ý chuyển nhanh sang mô hình miễn phí khác còn hạn mức và bỏ qua gọi AI thừa khi lưu hồ sơ không có đơn thuốc.\n• Đọc đơn thuốc tạo lịch nhắc dùng chung AI đọc hồ sơ (miễn phí), không gọi sang tác vụ tra cứu trả phí.\n• Tăng tốc khởi động ứng dụng và dọn dẹp mã nguồn.',
     'v2.9.107': '• Sửa lỗi ứng dụng tự tải lại liên tục khi mở (Service Worker chiếm quyền điều khiển rồi bắt trình duyệt reload).\n• Tải mã nguồn từ mạng trước, chỉ dùng bản nhớ tạm khi mất mạng — tránh kẹt một bản JavaScript cũ làm trang không chạy.\n• Thanh báo có bản cập nhật không còn che nút Lưu ở các hộp thoại.',
