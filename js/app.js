@@ -667,7 +667,7 @@ window.returnHomeAfterPaidDeclined = () => {
     }
 };
 
-const CURRENT_APP_VERSION = 'v2.9.125';
+const CURRENT_APP_VERSION = 'v2.9.126';
 const APP_CHANGELOG = {
     'latest': '• Hiển thị rõ tên mô hình AI cụ thể (ví dụ: Gemini 4 Neon, Gemini 4 Carbon, Gemini 3.0 Flash...) ngay trên tiêu đề «Tra cứu chuyên sâu», «Phân tích AI», «Đánh giá xu hướng» và lưu kèm vào tên tệp & Kho đánh giá AI để dễ phân biệt khi đổi mô hình đánh giá lại.\n• Tự động lưu toàn bộ Phân tích AI, Tra cứu chuyên sâu, Đánh giá xu hướng và Báo cáo quét AI vào «Kho thư mục Đánh giá AI» riêng trên máy (đồng thời tự động đóng gói đầy đủ vào file Sao lưu / Khôi phục): phân theo thư mục từng người -> từng loại đánh giá -> đặt tên và sắp xếp theo thời gian để dễ tìm lại, nghe đọc hoặc cho AI phân tích lại.\n• Tạo Báo cáo đánh giá được chờ lâu hơn: API miễn phí viết báo cáo nhiều trang không còn bị cắt sau khoảng 24 giây. Nếu nhánh miễn phí vẫn quá chậm, app hỏi chuyển sang API trả phí để làm tiếp.\n• Ô «Chi phí (VNĐ)» tự động hiển thị dấu chấm phân cách hàng nghìn (ví dụ: 30.490.000) dễ đọc.\n• Bổ sung nút «Thư mục» và kéo-thả nguyên thư mục ở mục Quét thông minh PDF/ảnh.',
     'v2.9.107': '• Sửa lỗi ứng dụng tự tải lại liên tục khi mở (Service Worker chiếm quyền điều khiển rồi bắt trình duyệt reload).\n• Tải mã nguồn từ mạng trước, chỉ dùng bản nhớ tạm khi mất mạng — tránh kẹt một bản JavaScript cũ làm trang không chạy.\n• Thanh báo có bản cập nhật không còn che nút Lưu ở các hộp thoại.',
