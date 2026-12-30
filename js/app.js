@@ -654,7 +654,7 @@ const OnboardingWizard = {
     }
 };
 
-const CURRENT_APP_VERSION = 'v2.9.120';
+const CURRENT_APP_VERSION = 'v2.9.121';
 const APP_CHANGELOG = {
     'latest': '• Chống lỗi Google 503 High Demand & tự nối tiếp sang API trả phí: tự thử lại nhiều nhịp, tự chuyển sang nhánh Flash dự phòng miễn phí, và nếu cả nhánh miễn phí quá tải sẽ chuyển sang Key trả phí ưu tiên để không bị dừng giữa chừng.\n• Tự động cập nhật Báo cáo đánh giá khi tải thêm ảnh lần 2: nhớ kết quả các đợt 4 ảnh đã đọc (không tốn lại hạn mức), chỉ đọc phần ảnh mới thêm và bắt buộc tổng hợp lại Báo cáo đánh giá mới đầy đủ trên toàn bộ số ảnh.\n• Tối ưu xoay vòng nhiều API Key miễn phí, bỏ qua gọi AI thừa khi lưu hồ sơ không có đơn thuốc và nâng giới hạn gộp chỉ số xét nghiệm lên 120 chỉ số cho hồ sơ nhiều trang.',
     'v2.9.107': '• Sửa lỗi ứng dụng tự tải lại liên tục khi mở (Service Worker chiếm quyền điều khiển rồi bắt trình duyệt reload).\n• Tải mã nguồn từ mạng trước, chỉ dùng bản nhớ tạm khi mất mạng — tránh kẹt một bản JavaScript cũ làm trang không chạy.\n• Thanh báo có bản cập nhật không còn che nút Lưu ở các hộp thoại.',
