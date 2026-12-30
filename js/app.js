@@ -654,9 +654,22 @@ const OnboardingWizard = {
     }
 };
 
+/** Người dùng từ chối chuyển sang API trả phí: hủy tác vụ AI đang chạy và về màn hình chính. */
+window.returnHomeAfterPaidDeclined = () => {
+    if (typeof window.cancelActiveAiScan === 'function') window.cancelActiveAiScan(true);
+    document.querySelectorAll('.modal-overlay:not(.hidden)').forEach((modal) => {
+        if (modal.id && typeof closeModal === 'function') closeModal(modal.id);
+        else modal.classList.add('hidden');
+    });
+    if (typeof switchView === 'function') switchView('view-dashboard');
+    if (typeof showToast === 'function') {
+        showToast('Bạn chưa đồng ý dùng API trả phí. Đã hủy thao tác và về màn hình chính.', 'error', 5000);
+    }
+};
+
 const CURRENT_APP_VERSION = 'v2.9.121';
 const APP_CHANGELOG = {
-    'latest': '• Chống lỗi Google 503 High Demand & tự nối tiếp sang API trả phí: tự thử lại nhiều nhịp, tự chuyển sang nhánh Flash dự phòng miễn phí, và nếu cả nhánh miễn phí quá tải sẽ chuyển sang Key trả phí ưu tiên để không bị dừng giữa chừng.\n• Tự động cập nhật Báo cáo đánh giá khi tải thêm ảnh lần 2: nhớ kết quả các đợt 4 ảnh đã đọc (không tốn lại hạn mức), chỉ đọc phần ảnh mới thêm và bắt buộc tổng hợp lại Báo cáo đánh giá mới đầy đủ trên toàn bộ số ảnh.\n• Tối ưu xoay vòng nhiều API Key miễn phí, bỏ qua gọi AI thừa khi lưu hồ sơ không có đơn thuốc và nâng giới hạn gộp chỉ số xét nghiệm lên 120 chỉ số cho hồ sơ nhiều trang.',
+    'latest': '• Bổ sung nút «Thư mục» và kéo-thả nguyên thư mục ở mục Quét thông minh: cho phép chọn cả thư mục chứa các tệp PDF/ảnh xét nghiệm cùng lúc (tự động lọc bỏ tệp rác hệ thống và sắp xếp đúng thứ tự tên tệp).\n• Khắc phục lỗi treo quá thời gian chờ tối đa khi đọc nhiều ảnh trên dòng Gemini 3 (bổ sung thinkingLevel minimal và ngắt cứng khi kẹt luồng dữ liệu phản hồi).\n• Khi API miễn phí hết hạn mức hoặc quá tải, app hỏi có chuyển sang API trả phí để làm tiếp hay không. Đồng ý thì dùng key trả phí để hoàn tất tác vụ đang chạy. Không đồng ý thì hủy thao tác và về màn hình chính.\n• Tự động cập nhật Báo cáo đánh giá khi tải thêm ảnh lần 2: nhớ kết quả các đợt 4 ảnh đã đọc (không tốn lại hạn mức), chỉ đọc phần ảnh mới thêm và bắt buộc tổng hợp lại Báo cáo đánh giá mới đầy đủ trên toàn bộ số ảnh.',
     'v2.9.107': '• Sửa lỗi ứng dụng tự tải lại liên tục khi mở (Service Worker chiếm quyền điều khiển rồi bắt trình duyệt reload).\n• Tải mã nguồn từ mạng trước, chỉ dùng bản nhớ tạm khi mất mạng — tránh kẹt một bản JavaScript cũ làm trang không chạy.\n• Thanh báo có bản cập nhật không còn che nút Lưu ở các hộp thoại.',
     'v2.9.105': '• Phục hồi giao diện chuẩn (v2.9.91): Màn hình nhỏ (điện thoại thông thường) hiển thị 1 cột rộng rãi, dễ nhìn; Màn hình lớn (máy tính bảng, PC, điện thoại màn hình gập mở rộng) tự động hiển thị 2 cột cân đối, đẹp mắt.\n• Phục hồi thanh Header với các nút Chuông, Trợ giúp, Cài đặt và Tắt app trên cùng 1 hàng gọn gàng, không bị tràn hay mất nút.',
     'v2.9.104': '• Khắc phục hoàn toàn sự cố nút "Đã nắm rõ" trong Thông báo hệ thống: Khi bấm "Đã nắm rõ", thông báo sẽ biến mất ngay lập tức và tự động thu gọn vào mục đã đọc, không còn hiển thị lặp lại.\n• Tối ưu hóa huy hiệu (badge) thông báo và đồng bộ trạng thái đọc trên mọi thiết bị.',
@@ -2449,58 +2462,145 @@ function setupEventListeners() {
         }
     });
 
-    // AI OCR Handling
-    async function processSelectedFiles(files) {
-        if (!files || files.length === 0) return;
-        const btnScan = document.getElementById('btn-scan-analyze');
-        const originalScanText = btnScan.innerHTML;
+    // AI OCR Handling — hỗ trợ chọn 1/nhiều ảnh, nhiều tệp PDF, chọn nguyên cả thư mục hoặc kéo-thả cả thư mục
+    function isPdfOcrFile(file) {
+        if (!file) return false;
+        const name = String(file.name || '').toLowerCase();
+        return file.type === 'application/pdf' || name.endsWith('.pdf');
+    }
 
-        btnScan.innerHTML = `<span class="material-symbols-rounded" style="vertical-align: middle;">hourglass_empty</span> Đang tải...`;
-        btnScan.disabled = true;
+    function isImageOcrFile(file) {
+        if (!file) return false;
+        const name = String(file.name || '').toLowerCase();
+        return (file.type && file.type.startsWith('image/')) || /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(name);
+    }
 
-        for (let i = 0; i < files.length; i++) {
-            const file = files[i];
-            try {
-                if (file.type === 'application/pdf' || (file.name && file.name.toLowerCase().endsWith('.pdf'))) {
-                    btnScan.innerHTML = `<span class="material-symbols-rounded" style="vertical-align: middle;">hourglass_empty</span> Đang đọc PDF...`;
-                    await new Promise(r => setTimeout(r, 50));
-                    
-                    const arrayBuffer = await file.arrayBuffer();
-                    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-                    
-                    for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
-                        btnScan.innerHTML = `<span class="material-symbols-rounded" style="vertical-align: middle;">hourglass_empty</span> Tách trang ${pageNum}/${pdf.numPages}...`;
-                        await new Promise(r => setTimeout(r, 50));
-                        
-                        const page = await pdf.getPage(pageNum);
-                        const viewport = page.getViewport({ scale: 1.35 });
-                        const canvas = document.createElement('canvas');
-                        const context = canvas.getContext('2d');
-                        canvas.height = viewport.height;
-                        canvas.width = viewport.width;
-                        
-                        await page.render({ canvasContext: context, viewport: viewport }).promise;
-                        
-                        const base64 = canvas.toDataURL('image/jpeg', 0.75);
-                        addImageToPreview(base64);
-                    }
-                } else {
-                    btnScan.innerHTML = `<span class="material-symbols-rounded" style="vertical-align: middle;">hourglass_empty</span> Đang tải ảnh ${i + 1}/${files.length}...`;
-                    await new Promise(r => setTimeout(r, 50));
-                    const base64 = await DataManager.fileToBase64(file);
-                    if (base64) {
-                        addImageToPreview(base64);
-                    }
+    function isSupportedOcrFile(file) {
+        if (!file) return false;
+        const baseName = String(file.name || '').trim();
+        if (!baseName || baseName.startsWith('.') || baseName.startsWith('~$')) return false;
+        if (/^(thumbs\.db|desktop\.ini)$/i.test(baseName)) return false;
+        return isPdfOcrFile(file) || isImageOcrFile(file);
+    }
+
+    async function collectDroppedFiles(dataTransfer) {
+        if (!dataTransfer) return [];
+        const items = dataTransfer.items ? Array.from(dataTransfer.items) : [];
+        const entries = items
+            .filter(it => it.kind === 'file' && typeof it.webkitGetAsEntry === 'function')
+            .map(it => it.webkitGetAsEntry())
+            .filter(Boolean);
+        if (!entries.length) {
+            return dataTransfer.files ? Array.from(dataTransfer.files) : [];
+        }
+        const collected = [];
+        const readEntry = async (entry, prefix = '') => {
+            if (entry.isFile) {
+                const file = await new Promise(resolve => entry.file(f => resolve(f), () => resolve(null)));
+                if (file) {
+                    try {
+                        if (!file.webkitRelativePath && prefix) {
+                            Object.defineProperty(file, '_relPath', { value: prefix + file.name, configurable: true });
+                        }
+                    } catch (e) {}
+                    collected.push(file);
                 }
-            } catch (err) {
-                console.error("Lỗi khi tải file:", err);
-                alert("Có lỗi khi xử lý file " + file.name + ": " + err.message);
+            } else if (entry.isDirectory) {
+                const reader = entry.createReader();
+                let batch = [];
+                do {
+                    batch = await new Promise(resolve => reader.readEntries(res => resolve(res || []), () => resolve([])));
+                    for (const child of batch) {
+                        await readEntry(child, `${prefix}${entry.name}/`);
+                    }
+                } while (batch.length > 0);
             }
+        };
+        for (const entry of entries) {
+            await readEntry(entry, '');
+        }
+        return collected.length ? collected : (dataTransfer.files ? Array.from(dataTransfer.files) : []);
+    }
+
+    async function processSelectedFiles(files, opts = {}) {
+        if (!files || files.length === 0) return;
+        const collator = new Intl.Collator('vi', { numeric: true, sensitivity: 'base' });
+        const validFiles = Array.from(files)
+            .filter(isSupportedOcrFile)
+            .sort((a, b) => collator.compare(
+                a._relPath || a.webkitRelativePath || a.name || '',
+                b._relPath || b.webkitRelativePath || b.name || ''
+            ));
+
+        if (validFiles.length === 0) {
+            if (typeof showToast === 'function') {
+                showToast('Không tìm thấy tệp PDF hoặc hình ảnh xét nghiệm nào trong mục đã chọn.', 'error');
+            }
+            return;
         }
 
-        setTimeout(() => {
-            btnScan.innerHTML = originalScanText;
-        }, 500);
+        const btnScan = document.getElementById('btn-scan-analyze');
+        const originalScanText = btnScan.innerHTML;
+        let addedFilesCount = 0;
+        let addedPagesCount = 0;
+
+        btnScan.innerHTML = `<span class="material-symbols-rounded" style="vertical-align: middle;">hourglass_empty</span> Đang tải ${validFiles.length} tệp...`;
+        btnScan.disabled = true;
+
+        try {
+            for (let i = 0; i < validFiles.length; i++) {
+                const file = validFiles[i];
+                try {
+                    if (isPdfOcrFile(file)) {
+                        btnScan.innerHTML = `<span class="material-symbols-rounded" style="vertical-align: middle;">hourglass_empty</span> Đang đọc PDF ${i + 1}/${validFiles.length}...`;
+                        await new Promise(r => setTimeout(r, 30));
+                        
+                        const arrayBuffer = await file.arrayBuffer();
+                        const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+                        
+                        for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+                            btnScan.innerHTML = `<span class="material-symbols-rounded" style="vertical-align: middle;">hourglass_empty</span> PDF ${i + 1}/${validFiles.length} · trang ${pageNum}/${pdf.numPages}...`;
+                            await new Promise(r => setTimeout(r, 30));
+                            
+                            const page = await pdf.getPage(pageNum);
+                            const viewport = page.getViewport({ scale: 1.35 });
+                            const canvas = document.createElement('canvas');
+                            const context = canvas.getContext('2d');
+                            canvas.height = viewport.height;
+                            canvas.width = viewport.width;
+                            
+                            await page.render({ canvasContext: context, viewport: viewport }).promise;
+                            
+                            const base64 = canvas.toDataURL('image/jpeg', 0.75);
+                            addImageToPreview(base64);
+                            addedPagesCount += 1;
+                        }
+                        addedFilesCount += 1;
+                    } else {
+                        btnScan.innerHTML = `<span class="material-symbols-rounded" style="vertical-align: middle;">hourglass_empty</span> Đang tải ảnh ${i + 1}/${validFiles.length}...`;
+                        await new Promise(r => setTimeout(r, 30));
+                        const base64 = await DataManager.fileToBase64(file);
+                        if (base64) {
+                            addImageToPreview(base64);
+                            addedFilesCount += 1;
+                            addedPagesCount += 1;
+                        }
+                    }
+                } catch (err) {
+                    console.error("Lỗi khi tải file:", err);
+                    alert("Có lỗi khi xử lý file " + file.name + ": " + err.message);
+                }
+            }
+            if ((opts.fromFolder || validFiles.length > 1) && addedPagesCount > 0 && typeof showToast === 'function') {
+                showToast(`Đã nạp ${addedFilesCount} tệp (${addedPagesCount} trang/ảnh) vào danh sách quét!`, 'success');
+            }
+        } finally {
+            const hasAnyPreview = document.querySelectorAll('#ocr-preview-container img').length > 0;
+            btnScan.disabled = !hasAnyPreview;
+            setTimeout(() => {
+                btnScan.innerHTML = originalScanText;
+            }, 300);
+        }
     }
 
     // Nút 1: Thư viện ảnh (Thư viện / Album / Cuộn camera)
@@ -2515,23 +2615,30 @@ function setupEventListeners() {
         document.getElementById('record-camera-input')?.click();
     });
 
-    // Nút 3: Tệp PDF tài liệu
+    // Nút 3: Tệp PDF tài liệu (chọn 1 hoặc nhiều tệp PDF)
     document.getElementById('btn-select-pdf')?.addEventListener('click', (e) => {
         e.preventDefault();
         document.getElementById('record-pdf-input')?.click();
     });
 
+    // Nút 4: Chọn nguyên thư mục (tự quét nạp toàn bộ PDF & ảnh xét nghiệm trong thư mục)
+    document.getElementById('btn-select-folder')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        document.getElementById('record-folder-input')?.click();
+    });
+
     // Bắt sự kiện chọn file từ bất kỳ input nào
-    ['record-gallery-input', 'record-camera-input', 'record-pdf-input', 'record-image-input'].forEach(id => {
+    ['record-gallery-input', 'record-camera-input', 'record-pdf-input', 'record-folder-input', 'record-image-input'].forEach(id => {
         document.getElementById(id)?.addEventListener('change', async (e) => {
             if (e.target.files && e.target.files.length > 0) {
-                await processSelectedFiles(e.target.files);
+                const picked = Array.from(e.target.files);
                 e.target.value = '';
+                await processSelectedFiles(picked, { fromFolder: id === 'record-folder-input' });
             }
         });
     });
 
-    // Hỗ trợ kéo thả ảnh / file PDF trực tiếp vào khung Quét AI
+    // Hỗ trợ kéo thả ảnh / file PDF / nguyên cả thư mục trực tiếp vào khung Quét AI
     const ocrDropArea = document.querySelector('.ai-ocr-section');
     if (ocrDropArea) {
         ocrDropArea.addEventListener('dragover', (e) => {
@@ -2550,8 +2657,9 @@ function setupEventListeners() {
             e.preventDefault();
             ocrDropArea.style.borderColor = '';
             ocrDropArea.style.background = '';
-            if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-                await processSelectedFiles(e.dataTransfer.files);
+            const droppedFiles = await collectDroppedFiles(e.dataTransfer);
+            if (droppedFiles.length > 0) {
+                await processSelectedFiles(droppedFiles, { fromFolder: droppedFiles.length > 1 });
             }
         });
     }
@@ -2802,6 +2910,7 @@ function setupEventListeners() {
             activeAiScan.controller = null;
         }
         activeAiScan.running = false;
+        if (typeof AIService !== 'undefined') AIService.onRetry = null;
 
         const loading = document.getElementById('ocr-loading');
         if (loading) loading.classList.add('hidden');
@@ -2954,6 +3063,15 @@ function setupEventListeners() {
         const controller = new AbortController();
         activeAiScan.controller = controller;
         activeAiScan.running = true;
+        let retryNoticeText = '';
+        let retryNoticeUntil = 0;
+        AIService.onRetry = (info) => {
+            if (scanId !== activeAiScan.id || controller.signal.aborted || !loadingSubtext) return;
+            const sec = Math.max(1, Math.round((info.waitMs || 0) / 1000));
+            retryNoticeText = `${info.reason || 'Máy chủ AI đang bận'} — tự thử lại lần ${info.attempt}/${info.max} sau ~${sec}s (${info.label || 'AI'}).`;
+            retryNoticeUntil = Date.now() + Math.max(4500, (info.waitMs || 0) + 2500);
+            loadingSubtext.innerText = retryNoticeText;
+        };
 
         const countDoneBatches = () => Object.keys(cp.batchesDone).length;
         const countDoneImages = () => Object.keys(cp.batchesDone).reduce((sum, idx) => sum + (batches[Number(idx)] ? batches[Number(idx)].length : 0), 0);
@@ -2989,6 +3107,7 @@ function setupEventListeners() {
 
         const updateProgressUI = () => {
             const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+            const hasActiveRetryNotice = retryNoticeText && Date.now() < retryNoticeUntil;
             if (stage === 1) {
                 const startImg = currentBatchIdx * OCR_BATCH_SIZE + 1;
                 const endImg = Math.min(base64Images.length, startImg + (batches[currentBatchIdx] ? batches[currentBatchIdx].length : 0) - 1);
@@ -2997,14 +3116,20 @@ function setupEventListeners() {
                 if (batches.length > 1) {
                     loadingText.innerText = `Bước 1/2: Đọc đợt ${currentBatchIdx + 1}/${batches.length} (ảnh ${startImg}–${endImg}/${base64Images.length})... (${elapsedSec}s)`;
                     if (loadingSubtext) {
-                        loadingSubtext.innerText = `Đã xong ${countDoneImages()}/${base64Images.length} ảnh · Thời gian chờ đợt này tối đa ${currentBatchTimeoutSec}s (nếu gián đoạn sẽ tiếp tục từ đợt này).`;
+                        loadingSubtext.innerText = hasActiveRetryNotice
+                            ? retryNoticeText
+                            : `Đã xong ${countDoneImages()}/${base64Images.length} ảnh · Thời gian chờ đợt này tối đa ${currentBatchTimeoutSec}s (nếu gián đoạn sẽ tiếp tục từ đợt này).`;
                     }
                 } else {
                     loadingText.innerText = `Bước 1/2: Đang đọc ${base64Images.length} ảnh & trích xuất thông tin... (${elapsedSec}s)`;
                     if (loadingSubtext) {
-                        loadingSubtext.innerText = elapsedSec >= 35
-                            ? `AI đang xử lý kỹ ${base64Images.length} ảnh (chờ tối đa ${currentBatchTimeoutSec}s). Bạn có thể đợi thêm hoặc bấm "Hủy".`
-                            : `Đang gửi ${base64Images.length} ảnh/trang tới AI (thời gian chờ tối đa ${currentBatchTimeoutSec}s)...`;
+                        if (hasActiveRetryNotice) {
+                            loadingSubtext.innerText = retryNoticeText;
+                        } else {
+                            loadingSubtext.innerText = elapsedSec >= 35
+                                ? `AI đang xử lý kỹ ${base64Images.length} ảnh (chờ tối đa ${currentBatchTimeoutSec}s). Bạn có thể đợi thêm hoặc bấm "Hủy".`
+                                : `Đang gửi ${base64Images.length} ảnh/trang tới AI (thời gian chờ tối đa ${currentBatchTimeoutSec}s)...`;
+                        }
                     }
                 }
             } else {
@@ -3012,7 +3137,9 @@ function setupEventListeners() {
                 if (progress < 95) progress = Math.min(95, progress + 1.8);
                 loadingText.innerText = `Bước 2/2: Đã điền form xong! Đang tạo Báo cáo Đánh giá... (${elapsedSec}s)`;
                 if (loadingSubtext) {
-                    if (stage2FallbackActive) {
+                    if (hasActiveRetryNotice) {
+                        loadingSubtext.innerText = retryNoticeText;
+                    } else if (stage2FallbackActive) {
                         loadingSubtext.innerText = 'Kết nối gửi lại ảnh bị gián đoạn — đang tự chuyển sang tạo báo cáo nhanh từ dữ liệu Bước 1...';
                     } else if (batches.length > 1 || cp.preferTextReport) {
                         loadingSubtext.innerText = `Đang tổng hợp báo cáo từ toàn bộ ${base64Images.length} trang đã đọc...`;
@@ -3154,6 +3281,12 @@ function setupEventListeners() {
             progress = Math.max(progress, 52);
             updateProgressUI();
 
+            // Nghỉ ngắn sau các đợt đọc ảnh để giảm khả năng đụng giới hạn tần suất ngay khi vừa gửi xong Bước 1.
+            if (batches.length > 1) {
+                await AIService._waitRetry(AIService._scaledDelay(800), controller.signal);
+                if (isStale()) return;
+            }
+
             try {
                 if ((batches.length > 1 || cp.preferTextReport) && cp.mergedData) {
                     // Hồ sơ nhiều trang (>4 ảnh) hoặc sau khi gửi lại ảnh bị rớt mạng:
@@ -3171,7 +3304,8 @@ function setupEventListeners() {
                         });
                     } catch (imgErr) {
                         if ((imgErr && imgErr.isCancelled) || isStale()) throw imgErr;
-                        const canFallbackToText = !!(imgErr && (imgErr.isNetwork || imgErr.isTimeout || imgErr.isOverload) && autofillOk && cp.mergedData);
+                        const blockedFallback = !!(imgErr && (imgErr.isCancelled || imgErr.isQuota || imgErr.isPaused || imgErr.isCap || imgErr.isKeyOff || imgErr.isDeclined));
+                        const canFallbackToText = !!(imgErr && !blockedFallback && autofillOk && cp.mergedData);
                         if (!canFallbackToText) throw imgErr;
                         console.warn('Bước 2 gửi lại ảnh bị gián đoạn/timeout — tự động chuyển sang tạo báo cáo từ dữ liệu Bước 1:', imgErr.message);
                         cp.preferTextReport = true;
@@ -3210,6 +3344,7 @@ function setupEventListeners() {
         if (activeAiScan.interval) { clearInterval(activeAiScan.interval); activeAiScan.interval = null; }
         activeAiScan.controller = null;
         activeAiScan.running = false;
+        AIService.onRetry = null;
         btn.disabled = false;
         setRecordSaveButtonBusy(false);
 

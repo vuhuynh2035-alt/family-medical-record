@@ -1164,6 +1164,7 @@
                         <input type="file" id="record-gallery-input" accept="image/*" multiple hidden>
                         <input type="file" id="record-camera-input" accept="image/*" capture="environment" hidden>
                         <input type="file" id="record-pdf-input" accept="application/pdf,.pdf" multiple hidden>
+                        <input type="file" id="record-folder-input" webkitdirectory directory multiple hidden>
                         <input type="file" id="record-image-input" accept="image/*,application/pdf" multiple hidden>
 
                         <div style="display: flex; gap: 8px; flex-wrap: wrap; flex: 1;">
@@ -1173,8 +1174,11 @@
                             <button type="button" id="btn-select-camera" class="secondary-btn neumorphic-btn" style="display: inline-flex; align-items: center; gap: 6px; font-weight: 600;" data-help-title="Chụp ảnh mới" data-help-desc="Mở máy ảnh chụp trực tiếp đơn thuốc hoặc phiếu khám">
                                 <span class="material-symbols-rounded" style="color: #10b981; font-size: 20px;">photo_camera</span> Chụp ảnh
                             </button>
-                            <button type="button" id="btn-select-pdf" class="secondary-btn neumorphic-btn" style="display: inline-flex; align-items: center; gap: 6px; font-weight: 600;" data-help-title="Chọn tệp PDF" data-help-desc="Chọn tệp PDF kết quả khám bệnh hoặc xét nghiệm">
+                            <button type="button" id="btn-select-pdf" class="secondary-btn neumorphic-btn" style="display: inline-flex; align-items: center; gap: 6px; font-weight: 600;" data-help-title="Chọn tệp PDF" data-help-desc="Chọn một hoặc nhiều tệp PDF kết quả khám bệnh, xét nghiệm">
                                 <span class="material-symbols-rounded" style="color: #e11d48; font-size: 20px;">picture_as_pdf</span> Tệp PDF
+                            </button>
+                            <button type="button" id="btn-select-folder" class="secondary-btn neumorphic-btn" style="display: inline-flex; align-items: center; gap: 6px; font-weight: 600;" data-help-title="Chọn nguyên thư mục" data-help-desc="Chọn cả thư mục chứa các tệp PDF và ảnh xét nghiệm — ứng dụng tự lọc và nạp toàn bộ tệp hợp lệ theo đúng thứ tự">
+                                <span class="material-symbols-rounded" style="color: #d97706; font-size: 20px;">folder_open</span> <span data-i18n="btn_folder">Thư mục</span>
                             </button>
                         </div>
                         <button type="button" id="btn-scan-analyze" class="primary-btn neumorphic-btn magic-btn" style="background: linear-gradient(135deg, #27ae60, #2ecc71); font-weight: 600; display: inline-flex; align-items: center; gap: 6px;" disabled data-help-title="Xử lý thông tin" data-help-desc="AI sẽ tự động đọc, điền form và tạo báo cáo">

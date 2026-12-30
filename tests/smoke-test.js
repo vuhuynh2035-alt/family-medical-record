@@ -129,6 +129,7 @@ function check(name, condition) {
   await withStubbedNetwork(page);
   await page.goto(`http://localhost:${PORT}/index.html`, { waitUntil: 'networkidle' });
   await page.waitForTimeout(200);
+  await page.evaluate(() => { if (window.AIService) AIService.RETRY_DELAY_SCALE = 0; });
   
   console.log('\n[Quy trình Hướng dẫn & Thiết lập Lần đầu (Onboarding Wizard)]');
   const isWizardVisible = await page.isVisible('#forced-pin-setup-screen:not(.hidden)');
@@ -446,7 +447,7 @@ function check(name, condition) {
 
   // Bấm "Tiếp tục" -> chỉ gọi thêm đúng 1 lần cho đợt 2 (tổng extract = 3, không đọc lại đợt 1!)
   await page.click('#btn-retry-ai-scan');
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(1200);
   const afterResume = await page.evaluate(() => {
     return {
       extractCalls: window._batchCallCounts.extract,
@@ -720,6 +721,130 @@ function check(name, condition) {
   check('503 High Demand trên Gemini Flash: tự động thử lại rồi chuyển sang nhánh Flash dự phòng miễn phí để không bị dừng', overloadResilience.altFlashOn503);
   check('Cả nhánh miễn phí đều nghẽn 503: tự động nối tiếp sang Key trả phí ưu tiên khi người dùng đã cho phép trả phí', overloadResilience.paidFallbackOn503);
 
+  const nonJsonOverload = await page.evaluate(async () => {
+    const keep = localStorage.getItem('family_settings');
+    const realFetch = window.fetch;
+    let calls = 0;
+    try {
+      window.fetch = async () => {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            ok: false,
+            status: 503,
+            headers: { get: () => null },
+            text: async () => '<html>upstream busy</html>'
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok-after-html-503' }] } }] })
+        };
+      };
+      DataManager.saveSettings({
+        aiRegion: 'vn',
+        aiTasks: { ocr: 'auto', chat: 'auto', assessment: 'auto', search: 'auto', trend: 'auto' },
+        aiFreeState: {},
+        aiKeyList: { gemini: [{ id: 'f1', key: 'FREE-1', paid: false, off: false }] }
+      });
+      const text = await AIService.route('ocr', 'test html 503');
+      return text === 'ok-after-html-503' && calls === 2;
+    } finally {
+      window.fetch = realFetch;
+      if (keep === null) localStorage.removeItem('family_settings');
+      else localStorage.setItem('family_settings', keep);
+    }
+  });
+  check('503 trả về trang HTML (không phải JSON): vẫn nhận ra quá tải và tự thử lại thành công', nonJsonOverload);
+
+  // Kiểm tra: (a) Gemini 3 trả 400 cho thinkingBudget:0 -> tự chuyển sang thinkingLevel:'minimal' thay vì để HIGH thinking làm treo;
+  // (b) Máy chủ trả HTTP 200 header rồi treo luồng body mãi mãi -> vẫn bị ngắt đúng hạn bởi Promise.race, không bao giờ treo quá thời gian tối đa!
+  const antiHangChecks = await page.evaluate(async () => {
+    const out = {};
+    const keep = localStorage.getItem('family_settings');
+    const realFetch = window.fetch;
+    try {
+      DataManager.saveSettings({
+        aiRegion: 'vn',
+        aiTasks: { ocr: 'auto', chat: 'auto', assessment: 'auto', search: 'auto', trend: 'auto' },
+        aiFreeState: {},
+        aiKeyList: { gemini: [{ id: 'f1', key: 'FREE-1', paid: false, off: false }] }
+      });
+
+      // a) 400 thinkingBudget -> fallback sang thinkingLevel: 'minimal'
+      const seenThinking = [];
+      window.fetch = async (url, opt) => {
+        const b = JSON.parse(opt.body);
+        seenThinking.push(b.generationConfig?.thinkingConfig ? JSON.stringify(b.generationConfig.thinkingConfig) : 'none');
+        if (b.generationConfig?.thinkingConfig && 'thinkingBudget' in b.generationConfig.thinkingConfig) {
+          return {
+            ok: false, status: 400,
+            text: async () => JSON.stringify({ error: { message: 'thinking_budget is not supported for this model; use thinking_level.' } })
+          };
+        }
+        return {
+          ok: true, status: 200,
+          text: async () => JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"date":"2026-12-30","hospital":"BV Test","type":"Khám sức khỏe tổng quát","dynamicFields":[]}' }] } }] })
+        };
+      };
+      const parsed = await AIService.extractDataFromImage(['data:image/png;base64,AA==']);
+      out.thinkingLevelFallback = parsed.hospital === 'BV Test'
+        && seenThinking[0] === '{"thinkingBudget":0}'
+        && seenThinking[1] === '{"thinkingLevel":"minimal"}';
+
+      // b) Treo cứng khi đang đọc response.text() (header đã về nhưng body kẹt mãi mãi) -> phải tự ngắt đúng ~1s (effectiveMs tối thiểu 1000ms), không treo vô tận
+      window.fetch = async () => ({
+        ok: true, status: 200,
+        text: () => new Promise(() => {}) // treo vĩnh viễn không bao giờ resolve
+      });
+      const t0 = Date.now();
+      let timedOutCleanly = false;
+      try {
+        await AIService.extractDataFromImage(['data:image/png;base64,AA=='], { timeoutMs: 350 });
+      } catch (e) {
+        timedOutCleanly = !!(e && e.isTimeout);
+      }
+      const elapsed = Date.now() - t0;
+      out.bodyHangAbortedInTime = timedOutCleanly && elapsed < 1500;
+    } finally {
+      window.fetch = realFetch;
+      if (keep === null) localStorage.removeItem('family_settings');
+      else localStorage.setItem('family_settings', keep);
+    }
+    return out;
+  });
+  check('Gemini 3 từ chối thinkingBudget=0 (400): tự chuyển sang thinkingLevel="minimal" để không chạy HIGH thinking làm treo 2-3 phút', antiHangChecks.thinkingLevelFallback);
+  check('Mạng treo giữa chừng khi đọc dữ liệu phản hồi (body hang): tự động ngắt đúng thời gian tối đa, không bao giờ kẹt 368s+', antiHangChecks.bodyHangAbortedInTime);
+
+  // Kiểm tra nút Chọn Thư mục (#btn-select-folder): tự lọc bỏ tệp rác hệ thống (Thumbs.db, .DS_Store, .txt) và nạp toàn bộ ảnh/PDF hợp lệ
+  await page.click('#btn-add-record');
+  const folderBtnExists = await page.evaluate(() => {
+    const btn = document.getElementById('btn-select-folder');
+    const inp = document.getElementById('record-folder-input');
+    return !!btn && !!inp && inp.hasAttribute('webkitdirectory');
+  });
+  check('Nút «Thư mục» (#btn-select-folder) và input chọn nguyên thư mục hiển thị sẵn cạnh nút Tệp PDF', folderBtnExists);
+
+  await page.evaluate((png) => {
+    const raw = Uint8Array.from(atob(png), c => c.charCodeAt(0));
+    const f10 = new File([raw], 'Trang 10.png', { type: 'image/png' });
+    const f2 = new File([raw], 'Trang 2.png', { type: 'image/png' });
+    const junk1 = new File(['junk'], 'Thumbs.db', { type: 'application/octet-stream' });
+    const junk2 = new File(['note'], 'ghi-chu.txt', { type: 'text/plain' });
+    const dt = new DataTransfer();
+    [f10, junk1, f2, junk2].forEach(f => dt.items.add(f));
+    const inp = document.getElementById('record-folder-input');
+    inp.files = dt.files;
+    inp.dispatchEvent(new Event('change', { bubbles: true }));
+  }, tinyPngBase64);
+  await page.waitForTimeout(350);
+  const folderLoadedCount = await page.evaluate(() => document.querySelectorAll('#ocr-preview-container img').length);
+  const scanEnabledForFolder = await page.$eval('#btn-scan-analyze', el => !el.disabled);
+  check('Chọn nguyên thư mục có lẫn tệp rác (Thumbs.db, .txt): tự lọc và nạp đúng 2 tệp hợp lệ, mở nút Xử lý thông tin', folderLoadedCount === 2 && scanEnabledForFolder);
+  await page.click('#modal-record .close-modal');
+  await page.waitForTimeout(100);
+
   // Kiểm tra quét 4 ảnh trước -> tải thêm 2 ảnh sau: cảnh báo danh sách ảnh đổi, giữ cache 4 ảnh đầu & tự viết lại Báo cáo mới cho đủ 6 ảnh
   await page.evaluate(() => {
     window._origExtractInc = AIService.extractDataFromImage;
@@ -772,7 +897,7 @@ function check(name, condition) {
 
   // Bấm cập nhật -> chỉ đọc thêm đúng 2 ảnh mới (tổng extractCalls = 2, không đọc lại 4 ảnh đầu!) và tạo lại Báo cáo đủ 6 ảnh
   await page.click('#btn-retry-ai-scan');
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(1200);
   const incUpdatedOk = await page.evaluate(() => {
     const repVal = document.getElementById('record-comprehensive-report-data')?.value || '';
     const disVal = document.getElementById('record-disease')?.value || '';
@@ -857,6 +982,7 @@ function check(name, condition) {
   // Chỉ cần tải lại trang để kiểm tra màn hình khóa hoạt động đúng không
 
   await page.reload({ waitUntil: 'networkidle' });
+  await page.evaluate(() => { if (window.AIService) AIService.RETRY_DELAY_SCALE = 0; });
   await page.waitForTimeout(200);
   const lockVisible = await page.$eval('#lock-screen', el => !el.classList.contains('hidden'));
   check('Màn hình khóa hiện ra sau khi bật PIN + tải lại trang', lockVisible);
@@ -882,6 +1008,7 @@ function check(name, condition) {
     localStorage.setItem('family_settings', JSON.stringify(s));
   });
   await page.reload({ waitUntil: 'networkidle' });
+  await page.evaluate(() => { if (window.AIService) AIService.RETRY_DELAY_SCALE = 0; });
   await page.waitForTimeout(250);
   // App đang bật khóa PIN từ bước trước nên cần mở khóa lại trước khi kiểm tra tiếp
   await page.fill('#input-unlock-pin', '1234');
@@ -1221,10 +1348,13 @@ function check(name, condition) {
       try { await AIService.route('chat', 'x'); } catch (e) { declined = !!e.isDeclined; }
       await ans2;
       out.declined = declined && !calls.some(c => c.key === 'PAID-1');
-      // d2) Đã từ chối: không hỏi lại và không gọi API nào nữa cho tới lúc phục hồi
-      calls.length = 0; let pausedAgain = false;
-      try { await AIService.route('chat', 'x'); } catch (e) { pausedAgain = !!e.isPaused; }
-      out.pausedNoCalls = pausedAgain && calls.length === 0 && !document.querySelector('.modal-overlay[role=alertdialog]');
+      // d2) Đã từ chối: thao tác bị hủy, về màn hình chính; lần sau vẫn hỏi lại nếu API miễn phí còn hết hạn mức
+      out.declinedGoesHome = document.getElementById('view-dashboard')?.classList.contains('active') && document.getElementById('modal-record')?.classList.contains('hidden');
+      calls.length = 0;
+      const ansAgain = autoAnswer(false);
+      let declinedAgain = false;
+      try { await AIService.route('chat', 'x'); } catch (e) { declinedAgain = !!e.isDeclined; }
+      out.pausedNoCalls = declinedAgain && await ansAgain && !calls.some(c => c.key === 'PAID-1');
       // d3) Không có key trả phí: báo hết hạn mức, tạm dừng, không gọi lại
       reset({ aiRegion: 'vn', geminiApiKey: 'FREE-1', geminiApiKeyPaid: '' }); calls.length = 0;
       let p1 = null; try { await AIService.route('chat', 'x'); } catch (e) { p1 = e; }
@@ -1248,12 +1378,14 @@ function check(name, condition) {
       document.getElementById('modal-settings').classList.add('hidden');
       document.querySelectorAll('#quota-notice-container .quota-notice').forEach(n => n.remove());
       out.optionNote = AIConfig.choicesFor('chat', 'vn').some(c => /⛔ hết hạn mức, dùng lại lúc/.test(c.label));
-      // d5) Giới hạn THEO PHÚT (retryDelay 20s): không hỏi trả phí, chờ rồi thử lại; mốc phục hồi ~20s
+      // d5) Giới hạn THEO PHÚT: hỏi chuyển sang API trả phí; đồng ý thì dùng key trả phí để làm tiếp
       reset({ aiRegion: 'vn', geminiApiKey: 'FREE-1', geminiApiKeyPaid: 'PAID-1', aiCaps: { gemini: 5 } }); calls.length = 0;
       window.__quotaError = { status: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded for metric per minute', details: [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '20s' }] };
-      let minuteErr = null; try { await AIService.route('chat', 'x'); } catch (e) { minuteErr = e; }
+      const ansMinute = autoAnswer(true);
+      const minuteRes = await AIService.route('chat', 'x');
       const ms = AIConfig.getFreeState('gemini', 'gemini-3.0-flash');
-      out.minuteKind = !!minuteErr && minuteErr.isPaused && ms.kind === 'minute' && ms.resetAt - Date.now() > 15000 && ms.resetAt - Date.now() < 25000 && !calls.some(c => c.key === 'PAID-1') && !document.querySelector('.modal-overlay[role=alertdialog]');
+      out.minuteKind = minuteRes === 'ok' && await ansMinute && ms.kind === 'minute' && calls.some(c => c.key === 'PAID-1');
+      window.__quotaError = null;
       document.querySelectorAll('#quota-notice-container .quota-notice').forEach(n => n.remove());
       // d6) Hạn mức tính RIÊNG từng mô hình: mô hình khác vẫn dùng được API miễn phí
       window.__quotaError = null; window.__freeQuota = false; calls.length = 0;
@@ -1351,16 +1483,17 @@ function check(name, condition) {
   check('Đồng ý: app chuyển sang key trả phí và ghi nhận chi phí ước tính', policy.paidAfterConsent && policy.spendRecorded);
   check('Đã đồng ý trong phiên: không hỏi lại ở các lần gọi sau', policy.noAskTwice);
   check('Không đồng ý: app không dùng key trả phí', policy.declined);
+  check('Không đồng ý dùng API trả phí: hủy thao tác và về màn hình chính', policy.declinedGoesHome);
   check('Chạm hạn mức trần: app chặn API trả phí', policy.capBlocks);
   check('Hết hạn mức miễn phí: ghi nhận giờ phục hồi (00:00 giờ Thái Bình Dương)', policy.resetAtMidnightPT);
   check('Tới giờ phục hồi: app tự quay về dùng API miễn phí', policy.backToFree);
-  check('Từ chối dùng trả phí: app tạm dừng AI đó, không hỏi lại và không gọi API', policy.pausedNoCalls);
+  check('Từ chối dùng trả phí: lần sau vẫn hỏi lại và không tự dùng key trả phí', policy.pausedNoCalls);
   check('Không có API trả phí: báo hết hạn mức, tạm dừng đến lúc phục hồi', policy.noPaidKeyPauses);
   check('Tới công việc cần AI hết hạn mức: hiện thông báo nêu tên công việc và AI', policy.taskNotice);
   check('Ô chọn mô hình từng công việc ghi chú AI đang hết hạn mức', policy.optionNote);
   check('Thông báo: có đồng hồ đếm ngược HH:MM:SS tới lúc phục hồi và đồng hồ chạy theo từng giây', policy.countdownClock && policy.countdownTicks);
   check('Thông báo API miễn phí hết hạn mức: có nút dẫn tới đúng ô key trả phí của AI đó', policy.noticeAddPaidLink && policy.linkOpensField);
-  check('Giới hạn theo phút: không hỏi trả phí, phục hồi theo thời gian chờ Google báo', policy.minuteKind);
+  check('Giới hạn theo phút: hỏi chuyển sang API trả phí và dùng key trả phí khi người dùng đồng ý', policy.minuteKind);
   check('Hạn mức miễn phí tính riêng từng mô hình (mô hình khác vẫn dùng được)', policy.perModel);
   check('API TRẢ PHÍ bị nhà cung cấp giới hạn: báo rõ là API trả phí kèm đồng hồ đếm ngược', policy.paidProviderLimit && policy.paidNoticeClock);
   check('Công tắc: tắt key miễn phí thì app không dùng key đó (key vẫn được giữ)', policy.freeKeyOff);

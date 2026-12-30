@@ -595,7 +595,7 @@ const AIConfig = {
             const pool = this.freePool(provider, model);
             if (pool.allExhausted) {
                 const st = pool.earliest;
-                if (st.kind !== 'minute' && this.paidUsable(provider)) return { ok: true, note: 'hết hạn mức miễn phí — sẽ hỏi dùng trả phí' };
+                if (this.paidUsable(provider)) return { ok: true, note: 'hết hạn mức miễn phí — sẽ hỏi dùng trả phí' };
                 return { ok: false, note: `hết hạn mức, dùng lại lúc ${this.formatResetShort(st.resetAt)}` };
             }
             return { ok: true, note: '' };
@@ -654,10 +654,8 @@ const AIConfig = {
         if (this.sessionApproved) return;
         const ak = this.freeKey(p, info.model);
         const isQuota = info.reason === 'quota' && info.resetAt;
-        const quotaSt = isQuota ? { resetAt: info.resetAt, kind: info.kind || 'day' } : null;
         if (isQuota) {
             if (this._approved[ak] === info.resetAt) return;
-            if (this._declined[ak] === info.resetAt) throw this.pausedError(p, info.model, quotaSt, 'declined');
         } else if (this._approved[ak] === 'session') {
             return;
         }
@@ -668,11 +666,7 @@ const AIConfig = {
         }
         const ok = await this._pending[pk];
         if (!ok) {
-            if (isQuota) {
-                this._declined[ak] = info.resetAt;
-                throw this.pausedError(p, info.model, quotaSt, 'declined');
-            }
-            const e = new Error('Bạn đã từ chối dùng API trả phí nên tác vụ AI này không được thực hiện.');
+            const e = new Error('Bạn chưa đồng ý dùng API trả phí. Thao tác đang làm đã được hủy.');
             e.isDeclined = true;
             throw e;
         }
@@ -731,9 +725,9 @@ const AIConfig = {
             const p1 = document.createElement('p');
             p1.style.cssText = 'font-size:14px;line-height:1.5;margin:10px 0 8px;';
             if (info.reason === 'quota') {
-                p1.textContent = `API MIỄN PHÍ của ${info.providerName} đã hết ${this.kindRule(info.provider, info.kind || 'day').label}. Hạn mức miễn phí sẽ phục hồi lúc ${this.formatReset(info.resetAt)}. Bạn có đồng ý dùng API TRẢ PHÍ của ${info.providerName} cho tới lúc đó không?`;
+                p1.textContent = `API MIỄN PHÍ của ${info.providerName} đã hết ${this.kindRule(info.provider, info.kind || 'day').label}. Hạn mức miễn phí sẽ phục hồi lúc ${this.formatReset(info.resetAt)}. Bạn có đồng ý chuyển sang API TRẢ PHÍ để hoàn tất tác vụ đang làm không?`;
             } else if (info.reason === 'overload') {
-                p1.textContent = `Máy chủ MIỄN PHÍ của ${info.providerName} hiện đang quá tải tạm thời (503 High Demand). Bạn có đồng ý chuyển sang dùng API TRẢ PHÍ (ưu tiên băng thông) để hoàn tất ngay không?`;
+                p1.textContent = `Máy chủ MIỄN PHÍ của ${info.providerName} hiện đang quá tải tạm thời (503 High Demand). Bạn có đồng ý chuyển sang API TRẢ PHÍ để hoàn tất tác vụ đang làm không?`;
             } else if (info.reason === 'freeoff') {
                 p1.textContent = `API MIỄN PHÍ của ${info.providerName} đang TẮT. Tác vụ này sẽ dùng API TRẢ PHÍ. Bạn có đồng ý không?`;
             } else {
@@ -742,8 +736,8 @@ const AIConfig = {
             const p2 = document.createElement('p');
             p2.style.cssText = 'font-size:13px;color:var(--text-muted);line-height:1.5;margin:0 0 14px;';
             p2.textContent = info.reason === 'quota'
-                ? `Nếu đồng ý, app dùng API trả phí cho tới khi hạn mức miễn phí phục hồi rồi tự chuyển về API miễn phí. Nếu không, app dừng dùng ${info.providerName} tới lúc phục hồi.`
-                : 'Nếu đồng ý, app được dùng API trả phí của mô hình này cho các yêu cầu cần thiết đến khi bạn đóng app; lần mở sau sẽ hỏi lại.';
+                ? 'Nếu đồng ý, app dùng API trả phí để làm tiếp tác vụ này, rồi tự chuyển về API miễn phí khi hạn mức phục hồi. Nếu không đồng ý, thao tác bị hủy và quay về màn hình chính.'
+                : 'Nếu đồng ý, app dùng API trả phí để hoàn tất tác vụ đang làm. Nếu không đồng ý, thao tác bị hủy và quay về màn hình chính.';
             const row = document.createElement('div');
             row.style.cssText = 'display:flex;gap:10px;justify-content:flex-end;';
             const no = document.createElement('button');

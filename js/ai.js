@@ -9,9 +9,9 @@
  * này cho một sản phẩm nhiều người dùng có backend dùng chung.
  */
 const AIService = {
-    // Thời gian chờ mặc định cho yêu cầu văn bản (120s). Với yêu cầu có ảnh, thời gian chờ tự động
-    // co giãn theo số lượng ảnh: 90s + 25s × số ảnh (tối đa 300s = 5 phút).
-    DEFAULT_TIMEOUT_MS: 120000,
+    // Thời gian chờ mặc định cho yêu cầu văn bản (75s). Với yêu cầu có ảnh, tổng ngân sách thời gian
+    // của cả đợt (gồm cả thử lại / chuyển nhánh dự phòng) co giãn theo số ảnh: 60s + 15s × số ảnh (4 ảnh = 120s, tối đa 240s).
+    DEFAULT_TIMEOUT_MS: 75000,
     // Bộ nhớ đệm ngắn hạn trong phiên (tối đa 30 kết quả tra cứu tĩnh) giúp tiết kiệm 100% token & hạn mức khi bấm xem lại cùng nội dung.
     _responseCache: new Map(),
     CACHE_MAX_ENTRIES: 30,
@@ -34,11 +34,18 @@ const AIService = {
         }
     },
 
-    /** Tính thời gian chờ (ms) tự động tăng theo số lượng ảnh/trang gửi lên AI. */
+    /** Tính tổng thời gian chờ tối đa (ms) cho 1 đợt gọi AI (bao gồm mọi lần thử lại, không bao giờ treo vượt ngưỡng này). */
     computeTimeoutMs(imageCount = 0) {
         const n = Math.max(0, Number(imageCount) || 0);
         if (n === 0) return this.DEFAULT_TIMEOUT_MS;
-        return Math.min(300000, 90000 + n * 25000);
+        return Math.min(240000, 60000 + n * 15000);
+    },
+
+    /** Thời gian chờ tối đa cho MỘT lần kết nối đơn lẻ (ngắn hơn tổng ngân sách để nếu kẹt mạng vẫn còn dư thời gian đổi sang nhánh dự phòng). */
+    computeAttemptTimeoutMs(imageCount = 0) {
+        const n = Math.max(0, Number(imageCount) || 0);
+        if (n === 0) return 50000;
+        return Math.min(85000, 40000 + n * 10000);
     },
 
     getLanguagePromptInstruction() {
@@ -59,31 +66,66 @@ const AIService = {
      * @param {RequestInit} options
      * @param {number} timeoutMs
      */
-    async _fetchWithTimeout(url, options = {}, timeoutMs = this.DEFAULT_TIMEOUT_MS, externalSignal = null, label = '') {
+    _makeTimeoutError(timeoutMs, label = '') {
+        const sec = Math.max(1, Math.round(timeoutMs / 1000));
+        const who = label ? ` (${label})` : '';
+        const te = new Error(`Yêu cầu tới máy chủ AI${who} đã hết thời gian chờ sau ${sec} giây. Có thể mạng/VPN đang chậm — bạn có thể bấm "Tiếp tục" để chạy tiếp phần chưa xong.`);
+        te.isTimeout = true;
+        return te;
+    },
+
+    /**
+     * Thực thi fetch() (và tùy chọn đọc luôn body JSON/text) dưới cùng một đồng hồ giới hạn cứng (Promise.race + AbortController).
+     * Khắc phục triệt để lỗi treo vô tận trên điện thoại khi máy chủ đã trả HTTP header nhưng kẹt luồng dữ liệu body giữa chừng.
+     */
+    async _fetchWithTimeout(url, options = {}, timeoutMs = this.DEFAULT_TIMEOUT_MS, externalSignal = null, label = '', readJson = false) {
         if (externalSignal && externalSignal.aborted) {
             const ce = new Error('Đã hủy phân tích AI.');
             ce.isCancelled = true;
             throw ce;
         }
+        const effectiveMs = Math.max(200, Number(timeoutMs) || this.DEFAULT_TIMEOUT_MS);
         const controller = new AbortController();
         let timedOut = false;
-        const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+        let timer = null;
         const onExternalAbort = () => controller.abort();
         if (externalSignal) externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+
+        const deadlinePromise = new Promise((_, reject) => {
+            timer = setTimeout(() => {
+                timedOut = true;
+                try { controller.abort(); } catch (e) {}
+                reject(this._makeTimeoutError(effectiveMs, label));
+            }, effectiveMs);
+        });
+        const cancelPromise = externalSignal
+            ? new Promise((_, reject) => {
+                externalSignal.addEventListener('abort', () => {
+                    const ce = new Error('Đã hủy phân tích AI.');
+                    ce.isCancelled = true;
+                    reject(ce);
+                }, { once: true });
+            })
+            : null;
+
+        const workPromise = (async () => {
+            const response = await fetch(url, { ...options, signal: controller.signal });
+            if (!readJson) return response;
+            const data = await this._readApiJson(response);
+            return { response, data };
+        })();
+
         try {
-            return await fetch(url, { ...options, signal: controller.signal });
+            const racers = cancelPromise ? [workPromise, deadlinePromise, cancelPromise] : [workPromise, deadlinePromise];
+            return await Promise.race(racers);
         } catch (err) {
-            if (externalSignal && externalSignal.aborted) {
+            if ((err && err.isCancelled) || (externalSignal && externalSignal.aborted)) {
                 const ce = new Error('Đã hủy phân tích AI.');
                 ce.isCancelled = true;
                 throw ce;
             }
-            if (err.name === 'AbortError' || timedOut) {
-                const sec = Math.round(timeoutMs / 1000);
-                const who = label ? ` (${label})` : '';
-                const te = new Error(`Yêu cầu tới máy chủ AI${who} đã hết thời gian chờ sau ${sec} giây. Có thể mạng/VPN đang chậm — bạn có thể bấm "Tiếp tục" để chạy tiếp phần chưa xong.`);
-                te.isTimeout = true;
-                throw te;
+            if ((err && err.isTimeout) || err?.name === 'AbortError' || timedOut) {
+                throw (err && err.isTimeout) ? err : this._makeTimeoutError(effectiveMs, label);
             }
             if (err && /failed to fetch|networkerror|load failed/i.test(String(err.message || ''))) {
                 const who = label ? ` (${label})` : '';
@@ -93,8 +135,135 @@ const AIService = {
             }
             throw err;
         } finally {
-            clearTimeout(timer);
+            if (timer) clearTimeout(timer);
             if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+        }
+    },
+
+    // Hệ số thời gian chờ giữa các lần thử lại. Bản chạy thật = 1. Kiểm thử tự đặt 0 để không phải chờ.
+    RETRY_DELAY_SCALE: 1,
+    // Giao diện quét hồ sơ gắn hàm này để hiện "đang tự thử lại" thay vì để người dùng tưởng máy bị treo.
+    onRetry: null,
+
+    _scaledDelay(ms) {
+        const scale = Number(this.RETRY_DELAY_SCALE);
+        if (!Number.isFinite(scale) || scale <= 0) return 0;
+        return Math.round(ms * scale);
+    },
+
+    _emitRetry(info) {
+        if (typeof this.onRetry !== 'function') return;
+        try { this.onRetry(info); } catch (err) { console.warn('Không cập nhật được tiến độ thử lại AI:', err); }
+    },
+
+    _isTransientStatus(status) {
+        return status === 408 || status === 500 || status === 502 || status === 503 || status === 504;
+    },
+
+    _retryAfterMs(response) {
+        const raw = response && response.headers && typeof response.headers.get === 'function'
+            ? response.headers.get('retry-after')
+            : null;
+        const sec = Number(raw);
+        if (!Number.isFinite(sec) || sec <= 0) return 0;
+        return Math.min(20000, Math.round(sec * 1000));
+    },
+
+    /** Đọc JSON từ phản hồi. Giữ tương thích với bản giả lập chỉ có json(); bản thật đọc text() để bắt được trang lỗi HTML của 502/503. */
+    async _readApiJson(response) {
+        if (response && typeof response.text === 'function') {
+            const raw = await response.text();
+            if (!raw || !String(raw).trim()) {
+                if (response.ok) throw new Error('Máy chủ AI trả về phản hồi rỗng. Vui lòng thử lại.');
+                return {};
+            }
+            try {
+                return JSON.parse(raw);
+            } catch (parseErr) {
+                const pe = new Error(response.ok
+                    ? 'Máy chủ AI trả về dữ liệu không đọc được. Vui lòng thử lại.'
+                    : `Máy chủ AI trả về lỗi ${response.status}. Vui lòng thử lại.`);
+                pe.httpStatus = response.status;
+                pe.nonJson = true;
+                if (!response.ok && this._isTransientStatus(response.status)) {
+                    pe.isTransient = true;
+                    pe.isOverload = response.status === 502 || response.status === 503 || response.status === 504;
+                }
+                throw pe;
+            }
+        }
+        return await response.json();
+    },
+
+    _transientError(message, status, retryAfterMs) {
+        const e = new Error(message);
+        e.isTransient = true;
+        e.isOverload = status === 502 || status === 503 || status === 504 || /high demand|overloaded|quá tải/i.test(message || '');
+        e.httpStatus = status || 0;
+        e.retryAfterMs = retryAfterMs || 0;
+        return e;
+    },
+
+    _isRetryableCallError(error) {
+        return !!(error && !error.isCancelled && !error.isQuota && (error.isOverload || error.isTransient || error.isNetwork || error.nonJson));
+    },
+
+    async _waitRetry(ms, signal) {
+        if (!ms || ms <= 0) {
+            if (signal && signal.aborted) {
+                const ce = new Error('Đã hủy phân tích AI.');
+                ce.isCancelled = true;
+                throw ce;
+            }
+            return;
+        }
+        await new Promise((resolve, reject) => {
+            if (signal && signal.aborted) {
+                const ce = new Error('Đã hủy phân tích AI.');
+                ce.isCancelled = true;
+                return reject(ce);
+            }
+            const t = setTimeout(() => {
+                if (signal) signal.removeEventListener('abort', onAbort);
+                resolve();
+            }, ms);
+            const onAbort = () => {
+                clearTimeout(t);
+                const ce = new Error('Đã hủy phân tích AI.');
+                ce.isCancelled = true;
+                reject(ce);
+            };
+            if (signal) signal.addEventListener('abort', onAbort, { once: true });
+        });
+    },
+
+    _retryWaitMs(attempt, retryAfterMs) {
+        if (retryAfterMs > 0) return this._scaledDelay(Math.min(20000, Math.max(1000, retryAfterMs)));
+        const table = [3000, 6000, 12000, 20000];
+        return this._scaledDelay(table[Math.min(Math.max(attempt, 1) - 1, table.length - 1)]);
+    },
+
+    /** Thử lại các lỗi tạm thời (quá tải, 5xx, mất mạng) cho nhà cung cấp ngoài Gemini. */
+    async _retryTransient(signal, label, fn, maxAttempts = 4) {
+        let attempts = 0;
+        while (attempts < maxAttempts) {
+            try {
+                return await fn();
+            } catch (error) {
+                if (error && error.isCancelled) throw error;
+                attempts++;
+                if (!this._isRetryableCallError(error) || attempts >= maxAttempts || (signal && signal.aborted)) throw error;
+                const waitMs = this._retryWaitMs(attempts, error.retryAfterMs || 0);
+                this._emitRetry({
+                    attempt: attempts + 1,
+                    max: maxAttempts,
+                    waitMs,
+                    label,
+                    reason: error.isOverload ? `${label} đang quá tải` : `Kết nối tới ${label} bị gián đoạn`
+                });
+                console.warn(`${label} lỗi tạm thời. Thử lại sau ${waitMs}ms (lần ${attempts}/${maxAttempts}).`);
+                await this._waitRetry(waitMs, signal);
+            }
         }
     },
 
@@ -113,7 +282,11 @@ const AIService = {
         try {
             return await this._runInner(task, fn, runOpts);
         } catch (e) {
-            if (e && !e.isCancelled && (e.isPaused || e.isCap || e.isKeyOff)) this._notifyUnavailable(task, e);
+            if (e && e.isDeclined && typeof window.returnHomeAfterPaidDeclined === 'function') {
+                window.returnHomeAfterPaidDeclined();
+            } else if (e && !e.isCancelled && (e.isPaused || e.isCap || e.isKeyOff)) {
+                this._notifyUnavailable(task, e);
+            }
             throw e;
         }
     },
@@ -264,7 +437,11 @@ const AIService = {
         const modelLabel = AIConfig.modelLabel(p, plan.model);
         const taskDef = AIConfig.TASKS.find(t => t.id === task);
         const timeoutMs = runOpts.timeoutMs || this.DEFAULT_TIMEOUT_MS;
-        const mk = (tier, k) => ({ provider: p, model: plan.model, apiKey: k.key, keyId: k.id, tier, usage: null, signal, timeoutMs, finishReason: null, truncated: false });
+        const mk = (tier, k, budgetMs = timeoutMs) => ({
+            provider: p, model: plan.model, apiKey: k.key, keyId: k.id, tier,
+            usage: null, signal, timeoutMs: budgetMs, deadlineAt: Date.now() + budgetMs,
+            finishReason: null, truncated: false
+        });
         let reason = 'model';
         let resetAt = null;
         let kind = null;
@@ -319,10 +496,8 @@ const AIService = {
                 pool = AIConfig.freePool(p, plan.model);
                 const st = pool.earliest;
                 if (!st) throw overloadError || new Error('Không có API Key miễn phí nào dùng được.');
-                const ak = AIConfig.freeKey(p, plan.model);
-                const alreadyApprovedPaid = AIConfig.sessionApproved || AIConfig._approved[ak] === st.resetAt || AIConfig._approved[ak] === 'session';
-                if (pool.keys.every(x => x.state.kind === 'minute') && !(alreadyApprovedPaid && paidKeys.length && AIConfig.paidUsable(p))) {
-                    throw AIConfig.pausedError(p, plan.model, st, 'short'); // giới hạn ngắn hạn: chờ rồi thử lại (trừ khi người dùng đã cho phép dùng trả phí)
+                if (pool.keys.every(x => x.state.kind === 'minute') && !(paidKeys.length && AIConfig.paidUsable(p))) {
+                    throw AIConfig.pausedError(p, plan.model, st, 'short'); // chưa có API trả phí dùng được: chờ rồi thử lại
                 }
                 if (!paidKeys.length) throw AIConfig.pausedError(p, plan.model, st, rawPaid ? 'paidoff' : 'nopaid');
                 reason = 'quota';
@@ -347,11 +522,12 @@ const AIService = {
             keyLabel: AIConfig.keyLabel(p, paidKeys[0].id) + (hint ? ` (${hint})` : '') + (paidKeys.length > 1 ? ` · còn ${paidKeys.length - 1} key trả phí dự phòng` : '')
         });
         checkCancelled();
-        // Thử lần lượt các key TRẢ PHÍ; key nào bị nhà cung cấp giới hạn thì chuyển key kế tiếp.
+        // Thử lần lượt các key TRẢ PHÍ; nếu chuyển từ nhánh miễn phí bị quá tải sang thì giới hạn ngân sách gọn (tối đa 75s) để không chờ lê thê.
+        const paidBudgetMs = reason === 'overload' ? Math.min(timeoutMs, 75000) : timeoutMs;
         let lastQuota = null;
         for (const k of paidKeys) {
             checkCancelled();
-            const ctx = mk('paid', k);
+            const ctx = mk('paid', k, paidBudgetMs);
             try {
                 const text = await fn(ctx);
                 AIConfig.recordUsage(p, plan.model, ctx.usage);
@@ -481,57 +657,74 @@ const AIService = {
         if (isJson) {
             body.generationConfig.responseMimeType = "application/json";
         }
-        // Tác vụ trích xuất JSON (OCR) và tạo báo cáo nhanh không cần suy luận thinking dài:
-        // tắt thinking trên các model Flash để tăng tốc 3-5 lần và tránh treo/rớt kết nối trên mobile.
-        if ((isJson || (ctx && ctx.noThinking)) && /flash/i.test(model)) {
+        const wantMinimalThinking = (isJson || (ctx && ctx.noThinking)) && /flash/i.test(model);
+        // Bước 0: thinkingBudget: 0 (Gemini 2.5 / tương thích chuẩn); nếu Gemini 3 trả 400 không hỗ trợ thinkingBudget: 0 -> Bước 1 tự chuyển sang thinkingLevel: "minimal" (tránh rơi về HIGH thinking làm treo 2-3 phút!).
+        let thinkingMode = 0; // 0 = thinkingBudget:0, 1 = thinkingLevel:'minimal', 2 = tắt hẳn tham số
+        if (wantMinimalThinking) {
             body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
         }
 
+        const imageCount = base64Images ? (Array.isArray(base64Images) ? base64Images.length : 1) : 0;
+        const totalBudgetMs = (ctx && ctx.timeoutMs) || this.computeTimeoutMs(imageCount);
+        const deadlineAt = (ctx && ctx.deadlineAt) || (Date.now() + totalBudgetMs);
+        const perAttemptCapMs = this.computeAttemptTimeoutMs(imageCount);
+
         let attempts = 0;
-        const maxAttempts = 3;
+        const maxAttempts = 4;
         const signal = ctx ? ctx.signal : null;
-        let retriedWithoutThinking = false;
         let switchedOverloadFallbackModel = false;
         let activeModel = model;
 
-        const waitAbortable = (ms) => new Promise((resolve, reject) => {
-            if (signal && signal.aborted) {
-                const ce = new Error('Đã hủy phân tích AI.');
-                ce.isCancelled = true;
-                return reject(ce);
+        const switchToBackupModelIfAvailable = (why) => {
+            if (switchedOverloadFallbackModel) return false;
+            let altModel = null;
+            if (/flash/i.test(activeModel)) {
+                altModel = activeModel === 'gemini-flash-latest' ? 'gemini-3.0-flash' : 'gemini-flash-latest';
+            } else if (/gemini/i.test(activeModel)) {
+                altModel = 'gemini-flash-latest';
             }
-            const t = setTimeout(() => {
-                if (signal) signal.removeEventListener('abort', onAbort);
-                resolve();
-            }, ms);
-            const onAbort = () => {
-                clearTimeout(t);
-                const ce = new Error('Đã hủy phân tích AI.');
-                ce.isCancelled = true;
-                reject(ce);
-            };
-            if (signal) signal.addEventListener('abort', onAbort, { once: true });
-        });
+            if (altModel && altModel !== activeModel) {
+                switchedOverloadFallbackModel = true;
+                console.warn(`Gemini "${activeModel}" ${why} — tự chuyển sang nhánh dự phòng "${altModel}"...`);
+                activeModel = altModel;
+                if ((isJson || (ctx && ctx.noThinking)) && /flash/i.test(activeModel)) {
+                    thinkingMode = 0;
+                    body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+                }
+                return true;
+            }
+            return false;
+        };
 
         while (attempts < maxAttempts) {
+            const remainingBeforeCall = deadlineAt - Date.now();
+            if (attempts > 0 && remainingBeforeCall < 5000) {
+                throw this._makeTimeoutError(totalBudgetMs, `Gemini · ${activeModel}`);
+            }
+            const reqTimeout = Math.max(200, Math.min(remainingBeforeCall, perAttemptCapMs));
+            const attemptStartedAt = Date.now();
             try {
                 const activeUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(activeModel)}:generateContent`;
-                const reqTimeout = (ctx && ctx.timeoutMs) || this.computeTimeoutMs(base64Images ? (Array.isArray(base64Images) ? base64Images.length : 1) : 0);
-                const response = await this._fetchWithTimeout(activeUrl, {
+                const { response, data } = await this._fetchWithTimeout(activeUrl, {
                     method: "POST",
                     headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
                     body: JSON.stringify(body)
-                }, reqTimeout, signal, `Gemini · ${activeModel}`);
-
-                const data = await response.json();
+                }, reqTimeout, signal, `Gemini · ${activeModel}`, true);
 
                 if (!response.ok) {
                     const apiMsg = data.error?.message || "Lỗi khi gọi Google Gemini API.";
-                    // Một số model Gemini không hỗ trợ thinkingBudget: 0 -> tự bỏ tham số này và gọi lại ngay
-                    if (response.status === 400 && body.generationConfig.thinkingConfig && !retriedWithoutThinking && /thinking/i.test(apiMsg)) {
-                        delete body.generationConfig.thinkingConfig;
-                        retriedWithoutThinking = true;
-                        continue;
+                    // Gemini 3 không nhận thinkingBudget: 0 (trả 400) -> chuyển sang thinkingLevel: 'minimal' trước khi bỏ hẳn, tránh để model chạy HIGH thinking gây treo 2-3 phút!
+                    if (response.status === 400 && body.generationConfig.thinkingConfig && /thinking/i.test(apiMsg)) {
+                        if (thinkingMode === 0) {
+                            body.generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
+                            thinkingMode = 1;
+                            continue;
+                        }
+                        if (thinkingMode === 1) {
+                            delete body.generationConfig.thinkingConfig;
+                            thinkingMode = 2;
+                            continue;
+                        }
                     }
                     // Model bị Google ngừng hỗ trợ thường trả 404/NOT_FOUND với thông điệp chung chung.
                     const isModelNotFound = response.status === 404 || data.error?.status === 'NOT_FOUND' || (/model/i.test(apiMsg) && /not found|not supported|does not exist/i.test(apiMsg));
@@ -547,6 +740,8 @@ const AIService = {
                         if (/MODEL_CAPACITY_EXHAUSTED/i.test(detailText)) {
                             const oe = new Error(`Mô hình "${activeModel}" của Google đang quá tải (hết công suất phía Google, không phải hết hạn mức của bạn). Vui lòng thử lại sau ít phút.`);
                             oe.isOverload = true;
+                            oe.isTransient = true;
+                            oe.retryAfterMs = this._retryAfterMs(response);
                             throw oe;
                         }
                         const all = apiMsg + ' ' + detailText;
@@ -557,11 +752,17 @@ const AIService = {
                         throw this._quotaError(`Hết hạn mức của API Key Gemini (${kind === 'day' ? 'theo ngày' : kind === 'minute' ? 'theo phút' : 'không rõ loại'}).`, { kind, model: activeModel, retryMs: retry ? Math.round(parseFloat(retry[1]) * 1000) : 0 });
                     }
 
-                    // Quá tải máy chủ (503 / High Demand)
-                    const isOverloadStatus = response.status === 503 || /high demand|overloaded|unavailable/i.test(apiMsg);
-                    if (isOverloadStatus) {
-                        const oe = new Error(`Hệ thống AI của Google hiện đang bị quá tải tạm thời (503 High Demand). Vui lòng đợi 1-2 phút rồi thử lại.`);
-                        oe.isOverload = true;
+                    // Quá tải hoặc lỗi máy chủ tạm thời (500/502/503/504)
+                    const isOverloadStatus = response.status === 503 || /high demand|overloaded/i.test(apiMsg);
+                    if (isOverloadStatus || this._isTransientStatus(response.status)) {
+                        const oe = this._transientError(
+                            isOverloadStatus || response.status === 503
+                                ? `Hệ thống AI của Google hiện đang bị quá tải tạm thời (503 High Demand). Ứng dụng sẽ tự thử lại.`
+                                : `Máy chủ Google AI tạm thời không phản hồi (${response.status}). Ứng dụng sẽ tự thử lại.`,
+                            response.status,
+                            this._retryAfterMs(response)
+                        );
+                        if (isOverloadStatus) oe.isOverload = true;
                         throw oe;
                     }
 
@@ -593,22 +794,46 @@ const AIService = {
                 }
             } catch (error) {
                 if (error && error.isCancelled) throw error;
+                const attemptElapsed = Date.now() - attemptStartedAt;
                 const isOverloaded = !!(error && (error.isOverload || /quá tải|high demand|\b503\b|overloaded/i.test(error.message || '')));
                 if (isOverloaded && error) error.isOverload = true;
                 attempts++;
-                if (isOverloaded && attempts < maxAttempts && !(signal && signal.aborted)) {
-                    // Lần thử cuối trên dòng Flash: tự động chuyển sang nhánh Flash dự phòng (gemini-flash-latest <-> gemini-3.0-flash) vì thường chỉ 1 cụm model của Google bị nghẽn 503.
-                    if (attempts === maxAttempts - 1 && !switchedOverloadFallbackModel && /flash/i.test(activeModel)) {
-                        const altModel = activeModel === 'gemini-flash-latest' ? 'gemini-3.0-flash' : 'gemini-flash-latest';
-                        switchedOverloadFallbackModel = true;
-                        console.warn(`Gemini "${activeModel}" đang 503 quá tải — tự chuyển thử nhánh dự phòng "${altModel}"...`);
-                        activeModel = altModel;
-                        await waitAbortable(1500);
-                    } else {
-                        const backoffMs = attempts === 1 ? 2500 : 4500;
-                        console.warn(`Gemini API overloaded. Retrying in ${backoffMs}ms... (Attempt ${attempts}/${maxAttempts})`);
-                        await waitAbortable(backoffMs);
+
+                // Nếu 1 lần gọi đã treo quá lâu (>= 25s hoặc hết giờ per-attempt) -> KHÔNG lặp lại nhiều lần trên cùng nhánh kẹt đó nữa:
+                // chỉ cho phép thử nhanh 1 lần duy nhất sang nhánh Flash dự phòng nếu tổng ngân sách thời gian của đợt vẫn còn >= 15s.
+                const wasSlowHang = attemptElapsed >= 25000 || !!(error && error.isTimeout);
+                const remainingNow = deadlineAt - Date.now();
+                const canTryFastAltAfterHang = wasSlowHang && !switchedOverloadFallbackModel && remainingNow >= 15000;
+                const retryable = (this._isRetryableCallError(error) || isOverloaded) && !wasSlowHang;
+
+                if ((retryable || canTryFastAltAfterHang) && attempts < maxAttempts && remainingNow >= 6000 && !(signal && signal.aborted)) {
+                    if (canTryFastAltAfterHang) {
+                        if (!switchToBackupModelIfAvailable('phản hồi quá chậm/kẹt kết nối')) throw error;
+                        this._emitRetry({
+                            attempt: attempts + 1,
+                            max: maxAttempts,
+                            waitMs: 500,
+                            label: `Gemini · ${activeModel}`,
+                            reason: 'Nhánh AI chính phản hồi chậm — đang đổi sang nhánh dự phòng'
+                        });
+                        await this._waitRetry(this._scaledDelay(500), signal);
+                        continue;
                     }
+                    // Sau 2 lần lỗi nhanh (hoặc ngay lần 1 nếu 503): chuyển sang nhánh Flash dự phòng
+                    if (attempts >= 2) {
+                        switchToBackupModelIfAvailable('đang quá tải');
+                    }
+                    const rawWait = this._retryWaitMs(attempts, (error && error.retryAfterMs) || 0);
+                    const waitMs = Math.min(rawWait, Math.max(0, remainingNow - 5000));
+                    this._emitRetry({
+                        attempt: attempts + 1,
+                        max: maxAttempts,
+                        waitMs,
+                        label: `Gemini · ${activeModel}`,
+                        reason: isOverloaded ? 'Google AI đang quá tải' : 'Kết nối tới Google AI bị gián đoạn'
+                    });
+                    console.warn(`Gemini API tạm thời lỗi. Thử lại sau ${waitMs}ms... (lần ${attempts}/${maxAttempts}, model ${activeModel})`);
+                    await this._waitRetry(waitMs, signal);
                 } else {
                     if (!error.isQuota) console.error("Gemini API Error:", error); // hết hạn mức là tình huống bình thường (sẽ chuyển sang key trả phí)
                     throw error;
@@ -619,12 +844,13 @@ const AIService = {
 
     /** Gọi các API tương thích OpenAI (OpenAI, DeepSeek, Zhipu) và chuẩn hóa lỗi/usage. */
     async _callChatCompletions(url, ctx, payload, label) {
-        const response = await this._fetchWithTimeout(url, {
+        const totalMs = (ctx && ctx.timeoutMs) || this.DEFAULT_TIMEOUT_MS;
+        const remMs = (ctx && ctx.deadlineAt) ? Math.max(4000, ctx.deadlineAt - Date.now()) : totalMs;
+        const { response, data } = await this._fetchWithTimeout(url, {
             method: "POST",
             headers: { "Content-Type": "application/json", "Authorization": `Bearer ${ctx.apiKey}` },
             body: JSON.stringify(payload)
-        }, (ctx && ctx.timeoutMs) || this.DEFAULT_TIMEOUT_MS, ctx ? ctx.signal : null, `${label}${ctx && ctx.model ? ' · ' + ctx.model : ''}`);
-        const data = await response.json();
+        }, Math.min(totalMs, remMs), ctx ? ctx.signal : null, `${label}${ctx && ctx.model ? ' · ' + ctx.model : ''}`, true);
         return { response, data, label };
     },
     _finishChat({ response, data, label }, ctx) {
@@ -636,6 +862,9 @@ const AIService = {
                     kind: this._isBilling(msg, data.error?.code) ? 'billing' : ([1302, 1305].includes(Number(data.error?.code)) ? 'minute' : 'unknown'),
                     retryMs: ra > 0 ? ra * 1000 : 0, apiMessage: msg
                 });
+            }
+            if (this._isTransientStatus(response.status) || /overloaded|high demand/i.test(msg)) {
+                throw this._transientError(`Hệ thống ${label} đang quá tải hoặc tạm thời không phản hồi (${response.status}).`, response.status, this._retryAfterMs(response));
             }
             throw new Error(msg);
         }
@@ -657,16 +886,19 @@ const AIService = {
         if (!lowerModel.startsWith('o1') && !lowerModel.startsWith('o3')) bodyObj.temperature = temperature;
 
         const url = "https://api.openai.com/v1/chat/completions";
-        let res = await this._callChatCompletions(url, ctx, bodyObj, 'OpenAI');
-        // Fallback tự động nếu API từ chối tham số temperature
-        if (!res.response.ok && res.data.error?.message?.includes('temperature') && res.data.error.message.includes('supported')) {
-            delete bodyObj.temperature;
-            res = await this._callChatCompletions(url, ctx, bodyObj, 'OpenAI');
-        }
-        return this._finishChat(res, ctx);
+        return await this._retryTransient(ctx && ctx.signal, 'OpenAI', async () => {
+            let res = await this._callChatCompletions(url, ctx, bodyObj, 'OpenAI');
+            // Fallback tự động nếu API từ chối tham số temperature
+            if (!res.response.ok && res.data.error?.message?.includes('temperature') && res.data.error.message.includes('supported')) {
+                delete bodyObj.temperature;
+                res = await this._callChatCompletions(url, ctx, bodyObj, 'OpenAI');
+            }
+            return this._finishChat(res, ctx);
+        });
     },
 
     async callAnthropic(prompt, temperature = 0.3, ctx) {
+        return await this._retryTransient(ctx && ctx.signal, 'Claude', async () => {
         const response = await this._fetchWithTimeout("https://api.anthropic.com/v1/messages", {
             method: "POST",
             headers: {
@@ -682,10 +914,13 @@ const AIService = {
                 messages: [{ role: "user", content: prompt }]
             })
         }, (ctx && ctx.timeoutMs) || this.DEFAULT_TIMEOUT_MS, ctx ? ctx.signal : null, `Claude${ctx && ctx.model ? ' · ' + ctx.model : ''}`);
-        const data = await response.json();
+        const data = await this._readApiJson(response);
         if (!response.ok) {
             const msg = data.error?.message || "Lỗi khi gọi Anthropic API.";
             if (this._isQuotaResponse(response, msg)) throw this._quotaError(`Hết hạn mức sử dụng của API Key Claude. ${msg}`, { kind: this._isBilling(msg) ? 'billing' : 'unknown', apiMessage: msg });
+            if (this._isTransientStatus(response.status) || /overloaded|high demand/i.test(msg)) {
+                throw this._transientError(`Hệ thống Claude đang quá tải hoặc tạm thời không phản hồi (${response.status}).`, response.status, this._retryAfterMs(response));
+            }
             throw new Error(msg);
         }
         if (data.usage) ctx.usage = { in: data.usage.input_tokens || 0, out: data.usage.output_tokens || 0 };
@@ -694,17 +929,22 @@ const AIService = {
             ctx.truncated = data.stop_reason === 'max_tokens';
         }
         return data.content[0].text;
+        });
     },
 
     async callDeepSeek(prompt, temperature = 0.3, isJson = false, ctx) {
         const payload = { model: ctx.model || 'deepseek-chat', temperature, messages: [{ role: "user", content: prompt }] };
         if (isJson) payload.response_format = { type: "json_object" };
-        return this._finishChat(await this._callChatCompletions("https://api.deepseek.com/chat/completions", ctx, payload, 'DeepSeek'), ctx);
+        return await this._retryTransient(ctx && ctx.signal, 'DeepSeek', async () => {
+            return this._finishChat(await this._callChatCompletions("https://api.deepseek.com/chat/completions", ctx, payload, 'DeepSeek'), ctx);
+        });
     },
 
     async callZhipu(prompt, temperature = 0.3, isJson = false, ctx) {
         const payload = { model: ctx.model || 'glm-4-flash', temperature, messages: [{ role: "user", content: prompt }] };
-        return this._finishChat(await this._callChatCompletions("https://open.bigmodel.cn/api/paas/v4/chat/completions", ctx, payload, 'Zhipu AI'), ctx);
+        return await this._retryTransient(ctx && ctx.signal, 'Zhipu AI', async () => {
+            return this._finishChat(await this._callChatCompletions("https://open.bigmodel.cn/api/paas/v4/chat/completions", ctx, payload, 'Zhipu AI'), ctx);
+        });
     },
 
     _visionContent(prompt, base64Images) {
@@ -720,12 +960,16 @@ const AIService = {
 
     async callZhipuVision(prompt, base64Images, isJson = false, ctx) {
         const payload = { model: ctx.model || 'glm-4v-flash', temperature: 0.1, messages: [{ role: "user", content: this._visionContent(prompt, base64Images) }] };
-        return this._finishChat(await this._callChatCompletions("https://open.bigmodel.cn/api/paas/v4/chat/completions", ctx, payload, 'Zhipu AI Vision'), ctx);
+        return await this._retryTransient(ctx && ctx.signal, 'Zhipu AI', async () => {
+            return this._finishChat(await this._callChatCompletions("https://open.bigmodel.cn/api/paas/v4/chat/completions", ctx, payload, 'Zhipu AI Vision'), ctx);
+        });
     },
 
     async callOpenAIVision(prompt, base64Images, isJson = false, ctx) {
         const payload = { model: ctx.model || 'gpt-4o', temperature: 0.1, messages: [{ role: "user", content: this._visionContent(prompt, base64Images) }] };
-        return this._finishChat(await this._callChatCompletions("https://api.openai.com/v1/chat/completions", ctx, payload, 'OpenAI Vision'), ctx);
+        return await this._retryTransient(ctx && ctx.signal, 'OpenAI', async () => {
+            return this._finishChat(await this._callChatCompletions("https://api.openai.com/v1/chat/completions", ctx, payload, 'OpenAI Vision'), ctx);
+        });
     },
 
     /**
@@ -760,7 +1004,15 @@ Nếu bất kỳ thông tin nào không thể tìm thấy trong ảnh, hãy đ�
         // ưu tiên tuyệt đối tính nhất quán — cùng 1 ảnh đọc nhiều lần nên ra cùng 1 kết quả, thay
         // vì "sáng tạo" ra các cách diễn đạt/phân loại khác nhau mỗi lần gọi.
         const meta = (opts && opts.metaOut && typeof opts.metaOut === 'object') ? opts.metaOut : {};
-        const result = await this.route('ocr', prompt, { temperature: 0, json: true, images: base64Images, signal: opts.signal || null, metaOut: meta });
+        const result = await this.route('ocr', prompt, {
+            temperature: 0,
+            json: true,
+            images: base64Images,
+            signal: opts.signal || null,
+            metaOut: meta,
+            timeoutMs: opts.timeoutMs,
+            noThinking: true
+        });
         try {
             let cleanResult = result.trim();
             // Try parsing directly first

@@ -447,8 +447,8 @@ const DataManager = {
             img.onload = () => {
                 try {
                     const canvas = document.createElement('canvas');
-                    const MAX_WIDTH = 1600;
-                    const MAX_HEIGHT = 1600;
+                    const MAX_WIDTH = 1400;
+                    const MAX_HEIGHT = 1400;
                     let width = img.width;
                     let height = img.height;
 
@@ -470,7 +470,7 @@ const DataManager = {
                     ctx.fillStyle = '#ffffff';
                     ctx.fillRect(0, 0, width, height);
                     ctx.drawImage(img, 0, 0, width, height);
-                    const compressed = canvas.toDataURL('image/jpeg', 0.8);
+                    const compressed = canvas.toDataURL('image/jpeg', 0.76);
                     
                     try { URL.revokeObjectURL(objectUrl); } catch(e){}
                     resolve(compressed);
