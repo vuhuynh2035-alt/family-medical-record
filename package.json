@@ -1,6 +1,6 @@
 {
   "name": "family-health-manager",
-  "version": "2.9.124",
+  "version": "2.9.125",
   "description": "Family Health Manager self-hosted web app",
   "main": "server.js",
   "scripts": {
