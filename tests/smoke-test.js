@@ -390,9 +390,12 @@ function check(name, condition) {
     const t1 = AIService.computeTimeoutMs(1);
     const t3 = AIService.computeTimeoutMs(3);
     const t10 = AIService.computeTimeoutMs(10);
-    return t1 < t3 && t3 < t10 && t10 <= 300000;
+    return t1 < t3 && t3 < t10 && t10 <= 300000
+      && AIService.computeTimeoutMs(0) >= 120000
+      && AIService.computeAttemptTimeoutMs(0) >= 90000
+      && AIService.REPORT_TIMEOUT_MS >= 180000;
   });
-  check('Thời gian chờ AI tự động tăng theo số lượng ảnh (1 ảnh < 3 ảnh < 10 ảnh)', timeoutScalingOk);
+  check('Thời gian chờ AI tự động tăng theo số lượng ảnh, và báo cáo văn bản được chờ đủ lâu', timeoutScalingOk);
 
   await page.evaluate(() => {
     window._batchCallCounts = { extract: 0, reportFromData: 0 };
@@ -844,6 +847,23 @@ function check(name, condition) {
   check('Chọn nguyên thư mục có lẫn tệp rác (Thumbs.db, .txt): tự lọc và nạp đúng 2 tệp hợp lệ, mở nút Xử lý thông tin', folderLoadedCount === 2 && scanEnabledForFolder);
   await page.click('#modal-record .close-modal');
   await page.waitForTimeout(100);
+
+  // Kiểm tra ô Chi phí (VNĐ) tự hiển thị dấu chấm phân cách hàng nghìn (vd: 30.490.000) khi gõ/AI điền và lưu về đúng số nguyên 30490000
+  await page.click('#btn-add-record');
+  await page.fill('#record-date', '2026-12-30');
+  await page.fill('#record-hospital', 'BV Tâm Anh Test Chi Phí');
+  await page.fill('#record-cost', '30490000');
+  const formattedCostInInput = await page.$eval('#record-cost', el => el.value);
+  check('Ô Chi phí (VNĐ) tự động thêm dấu phân cách hàng nghìn khi nhập (30490000 -> 30.490.000)', formattedCostInInput === '30.490.000');
+  await page.click('#btn-save-record');
+  await page.waitForTimeout(200);
+  const savedCostCheck = await page.evaluate(() => {
+    const m = DataManager.getMembers()[0];
+    const recs = DataManager.getRecords(m.id);
+    const r = recs.find(x => x.hospital === 'BV Tâm Anh Test Chi Phí');
+    return r && r.cost === 30490000 && UI.formatCostInput(r.cost) === '30.490.000';
+  });
+  check('Lưu hồ sơ từ ô chi phí có dấu phân cách: lưu đúng số nguyên 30490000 để thống kê tổng chi phí chính xác', savedCostCheck);
 
   // Kiểm tra quét 4 ảnh trước -> tải thêm 2 ảnh sau: cảnh báo danh sách ảnh đổi, giữ cache 4 ảnh đầu & tự viết lại Báo cáo mới cho đủ 6 ảnh
   await page.evaluate(() => {

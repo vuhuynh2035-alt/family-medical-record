@@ -119,9 +119,31 @@ const UI = {
         }
         return dateString;
     },
+    /** Chuyển mọi giá trị chi phí (số hoặc chuỗi có dấu chấm/phẩy phân cách hàng nghìn như "30.490.000") về số nguyên VNĐ chuẩn. */
+    parseCostNumber(value) {
+        if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
+        if (value === null || value === undefined) return 0;
+        const s = String(value).trim();
+        if (!s) return 0;
+        if (/^\d+\.\d{1,2}$/.test(s)) return Math.max(0, Math.round(parseFloat(s)));
+        const digits = s.replace(/\D+/g, '');
+        if (!digits) return 0;
+        const n = parseInt(digits, 10);
+        return Number.isFinite(n) && n > 0 ? n : 0;
+    },
+    /** Định dạng chi phí cho ô nhập liệu (có dấu phân cách hàng nghìn dễ đọc, vd: "30.490.000"; để trống nếu chưa nhập). */
+    formatCostInput(value) {
+        if (value === '' || value === null || value === undefined) return '';
+        const s = String(value).trim();
+        if (!s) return '';
+        const n = this.parseCostNumber(value);
+        if (n === 0) return /0/.test(s) ? '0' : '';
+        return new Intl.NumberFormat('vi-VN').format(n);
+    },
     formatCurrency(amount) {
-        if (!amount) return "0 VNĐ";
-        return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(amount);
+        const n = this.parseCostNumber(amount);
+        if (!n) return "0 VNĐ";
+        return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(n);
     },
 
     /**
@@ -713,7 +735,7 @@ const UI = {
         }
 
         // --- Render Stats Cards ---
-        const totalCost = records.reduce((sum, r) => sum + (parseInt(r.cost) || 0), 0);
+        const totalCost = records.reduce((sum, r) => sum + this.parseCostNumber(r.cost), 0);
         const totalVisits = records.length;
 
         statsCards.innerHTML = `

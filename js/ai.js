@@ -9,9 +9,11 @@
  * này cho một sản phẩm nhiều người dùng có backend dùng chung.
  */
 const AIService = {
-    // Thời gian chờ mặc định cho yêu cầu văn bản (75s). Với yêu cầu có ảnh, tổng ngân sách thời gian
-    // của cả đợt (gồm cả thử lại / chuyển nhánh dự phòng) co giãn theo số ảnh: 60s + 15s × số ảnh (4 ảnh = 120s, tối đa 240s).
-    DEFAULT_TIMEOUT_MS: 75000,
+    // Thời gian chờ mặc định cho yêu cầu văn bản (120s). Báo cáo đánh giá dài trên API miễn phí thường cần hơn 50s.
+    // Với yêu cầu có ảnh, tổng ngân sách thời gian của cả đợt co giãn theo số ảnh: 60s + 15s × số ảnh (4 ảnh = 120s, tối đa 240s).
+    DEFAULT_TIMEOUT_MS: 120000,
+    // Ngân sách riêng cho Bước 2 viết báo cáo: đủ cho 1 lần chờ dài và 1 lần đổi nhánh dự phòng, không bị cắt còn ~24s.
+    REPORT_TIMEOUT_MS: 180000,
     // Bộ nhớ đệm ngắn hạn trong phiên (tối đa 30 kết quả tra cứu tĩnh) giúp tiết kiệm 100% token & hạn mức khi bấm xem lại cùng nội dung.
     _responseCache: new Map(),
     CACHE_MAX_ENTRIES: 30,
@@ -44,7 +46,7 @@ const AIService = {
     /** Thời gian chờ tối đa cho MỘT lần kết nối đơn lẻ (ngắn hơn tổng ngân sách để nếu kẹt mạng vẫn còn dư thời gian đổi sang nhánh dự phòng). */
     computeAttemptTimeoutMs(imageCount = 0) {
         const n = Math.max(0, Number(imageCount) || 0);
-        if (n === 0) return 50000;
+        if (n === 0) return 90000;
         return Math.min(85000, 40000 + n * 10000);
     },
 
@@ -471,6 +473,17 @@ const AIService = {
                         }
                         throw e;
                     }
+                    // Hết giờ trên API miễn phí: Google chưa kịp báo hết hạn mức, nhưng nhánh miễn phí không hoàn tất được.
+                    // Nếu có API trả phí dùng được thì hỏi chuyển sang để làm tiếp tác vụ đang chạy.
+                    if (e && e.isTimeout) {
+                        overloadError = e;
+                        if (!isLastFreeKey) continue;
+                        if (paidKeys.length && AIConfig.paidUsable(p)) {
+                            reason = 'timeout';
+                            break;
+                        }
+                        throw e;
+                    }
                     if (!(e && e.isQuota)) throw e;
                     // Nếu chỉ chạm giới hạn tần suất ngắn theo phút (<= 8s) ở key miễn phí cuối cùng -> tự nghỉ ngắn rồi thử lại 1 lần để không văng lỗi oan.
                     const qi = e.quotaInfo || {};
@@ -491,7 +504,7 @@ const AIService = {
                     console.warn(`[AI] Hết hạn mức miễn phí của ${prov.name} (${plan.model}, ${AIConfig.keyLabel(p, k.id)}).`);
                 }
             }
-            if (reason !== 'overload') {
+            if (reason !== 'overload' && reason !== 'timeout') {
                 // Tới đây: MỌI key miễn phí của mô hình này đang hết hạn mức và chưa tới giờ phục hồi.
                 pool = AIConfig.freePool(p, plan.model);
                 const st = pool.earliest;
@@ -523,7 +536,7 @@ const AIService = {
         });
         checkCancelled();
         // Thử lần lượt các key TRẢ PHÍ; nếu chuyển từ nhánh miễn phí bị quá tải sang thì giới hạn ngân sách gọn (tối đa 75s) để không chờ lê thê.
-        const paidBudgetMs = reason === 'overload' ? Math.min(timeoutMs, 75000) : timeoutMs;
+        const paidBudgetMs = (reason === 'overload' || reason === 'timeout') ? Math.max(timeoutMs, this.DEFAULT_TIMEOUT_MS) : timeoutMs;
         let lastQuota = null;
         for (const k of paidKeys) {
             checkCancelled();
@@ -1086,7 +1099,7 @@ Chú ý: Trình bày nội dung cực kỳ chuyên nghiệp, dễ hiểu cho b�
             images: base64Files,
             signal: opts.signal || null,
             metaOut: meta,
-            timeoutMs: opts.timeoutMs,
+            timeoutMs: opts.timeoutMs || this.REPORT_TIMEOUT_MS,
             noThinking: true
         });
         // Clean markdown block wrapper if AI mistakenly wraps standard text in ```markdown
@@ -1121,7 +1134,7 @@ Hãy phân tích và tổng hợp thành một "Báo cáo Đánh giá Sức kh�
 - Cận lâm sàng & Kết quả xét nghiệm: ${d.labs || 'Không ghi nhận'}
 - Phương án điều trị / Đơn thuốc: ${d.treatment || 'Không ghi nhận'}
 - Lời khuyên / Ghi chú / Lịch hẹn: ${d.note || 'Không ghi nhận'}
-- Chi phí: ${d.cost || 0}
+- Chi phí: ${(() => { const n = (typeof UI !== 'undefined' && UI.parseCostNumber) ? UI.parseCostNumber(d.cost) : (Number(d.cost) || 0); return n > 0 ? new Intl.NumberFormat('vi-VN').format(n) + ' VNĐ' : 'Chưa ghi nhận'; })()}
 - Chi tiết các chỉ số xét nghiệm:
 ${fieldsText}
 
@@ -1138,7 +1151,7 @@ Yêu cầu định dạng báo cáo (Sử dụng Markdown rõ ràng, đẹp mắ
             temperature: 0.1,
             signal: opts.signal || null,
             metaOut: meta,
-            timeoutMs: opts.timeoutMs,
+            timeoutMs: opts.timeoutMs || this.REPORT_TIMEOUT_MS,
             noThinking: true
         });
         let cleanResult = result.trim();

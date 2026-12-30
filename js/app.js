@@ -669,7 +669,7 @@ window.returnHomeAfterPaidDeclined = () => {
 
 const CURRENT_APP_VERSION = 'v2.9.122';
 const APP_CHANGELOG = {
-    'latest': '• Bổ sung nút «Thư mục» và kéo-thả nguyên thư mục ở mục Quét thông minh: cho phép chọn cả thư mục chứa các tệp PDF/ảnh xét nghiệm cùng lúc (tự động lọc bỏ tệp rác hệ thống và sắp xếp đúng thứ tự tên tệp).\n• Khắc phục lỗi treo quá thời gian chờ tối đa khi đọc nhiều ảnh trên dòng Gemini 3 (bổ sung thinkingLevel minimal và ngắt cứng khi kẹt luồng dữ liệu phản hồi).\n• Khi API miễn phí hết hạn mức hoặc quá tải, app hỏi có chuyển sang API trả phí để làm tiếp hay không. Đồng ý thì dùng key trả phí để hoàn tất tác vụ đang chạy. Không đồng ý thì hủy thao tác và về màn hình chính.\n• Tự động cập nhật Báo cáo đánh giá khi tải thêm ảnh lần 2: nhớ kết quả các đợt 4 ảnh đã đọc (không tốn lại hạn mức), chỉ đọc phần ảnh mới thêm và bắt buộc tổng hợp lại Báo cáo đánh giá mới đầy đủ trên toàn bộ số ảnh.',
+    'latest': '• Tạo Báo cáo đánh giá được chờ lâu hơn: API miễn phí viết báo cáo nhiều trang không còn bị cắt sau khoảng 24 giây. Nếu nhánh miễn phí vẫn quá chậm, app hỏi chuyển sang API trả phí để làm tiếp.\n• Ô «Chi phí (VNĐ)» tự động hiển thị dấu chấm phân cách hàng nghìn (ví dụ: 30.490.000) khi AI điền, khi sửa hồ sơ và ngay khi gõ số giúp đọc số tiền lớn dễ dàng, chính xác.\n• Bổ sung nút «Thư mục» và kéo-thả nguyên thư mục ở mục Quét thông minh: cho phép chọn cả thư mục chứa các tệp PDF/ảnh xét nghiệm cùng lúc (tự động lọc bỏ tệp rác hệ thống và sắp xếp đúng thứ tự tên tệp).\n• Khắc phục lỗi treo quá thời gian chờ tối đa khi đọc nhiều ảnh trên dòng Gemini 3 và tự động cập nhật Báo cáo đánh giá khi tải thêm ảnh lần 2.',
     'v2.9.107': '• Sửa lỗi ứng dụng tự tải lại liên tục khi mở (Service Worker chiếm quyền điều khiển rồi bắt trình duyệt reload).\n• Tải mã nguồn từ mạng trước, chỉ dùng bản nhớ tạm khi mất mạng — tránh kẹt một bản JavaScript cũ làm trang không chạy.\n• Thanh báo có bản cập nhật không còn che nút Lưu ở các hộp thoại.',
     'v2.9.105': '• Phục hồi giao diện chuẩn (v2.9.91): Màn hình nhỏ (điện thoại thông thường) hiển thị 1 cột rộng rãi, dễ nhìn; Màn hình lớn (máy tính bảng, PC, điện thoại màn hình gập mở rộng) tự động hiển thị 2 cột cân đối, đẹp mắt.\n• Phục hồi thanh Header với các nút Chuông, Trợ giúp, Cài đặt và Tắt app trên cùng 1 hàng gọn gàng, không bị tràn hay mất nút.',
     'v2.9.104': '• Khắc phục hoàn toàn sự cố nút "Đã nắm rõ" trong Thông báo hệ thống: Khi bấm "Đã nắm rõ", thông báo sẽ biến mất ngay lập tức và tự động thu gọn vào mục đã đọc, không còn hiển thị lặp lại.\n• Tối ưu hóa huy hiệu (badge) thông báo và đồng bộ trạng thái đọc trên mọi thiết bị.',
@@ -2222,7 +2222,7 @@ function setupEventListeners() {
             hospital: document.getElementById('record-hospital').value,
             doctor: document.getElementById('record-doctor').value,
             disease: document.getElementById('record-disease').value,
-            cost: document.getElementById('record-cost').value || 0,
+            cost: UI.parseCostNumber(document.getElementById('record-cost').value),
             treatment: document.getElementById('record-treatment').value,
             // New EMR fields
             bp: document.getElementById('record-bp').value,
@@ -2301,7 +2301,7 @@ function setupEventListeners() {
                 document.getElementById('record-hospital').value = record.hospital;
                 document.getElementById('record-doctor').value = record.doctor || '';
                 document.getElementById('record-disease').value = record.disease;
-                document.getElementById('record-cost').value = record.cost || '';
+                document.getElementById('record-cost').value = record.cost ? UI.formatCostInput(record.cost) : '';
                 document.getElementById('record-treatment').value = record.treatment || '';
                 
                 // New EMR fields
@@ -2753,7 +2753,7 @@ function setupEventListeners() {
             addUnique(joinSets.disease, d.disease);
             addUnique(joinSets.treatment, d.treatment);
             addUnique(joinSets.note, d.note);
-            const c = Number(d.cost);
+            const c = UI.parseCostNumber(d.cost);
             if (Number.isFinite(c) && c > maxCost) maxCost = c;
             if (Array.isArray(d.dynamicFields)) {
                 d.dynamicFields.forEach(f => {
@@ -3189,7 +3189,9 @@ function setupEventListeners() {
             // quả xét nghiệm chưa có kết luận của bác sĩ — trường này không còn bắt buộc.
             if (data.disease) document.getElementById('record-disease').value = data.disease;
             if (data.treatment) document.getElementById('record-treatment').value = data.treatment;
-            if (data.cost !== undefined) document.getElementById('record-cost').value = data.cost;
+            if (data.cost !== undefined && data.cost !== null && data.cost !== '') {
+                document.getElementById('record-cost').value = UI.formatCostInput(data.cost);
+            }
             if (data.type) document.getElementById('record-type').value = data.type;
             if (data.bp) document.getElementById('record-bp').value = data.bp;
             if (data.hr) document.getElementById('record-hr').value = data.hr;
@@ -3300,7 +3302,7 @@ function setupEventListeners() {
                         reportMarkdown = await AIService.generateComprehensiveReport(base64Images, 'gemini', {
                             signal: controller.signal,
                             metaOut: reportMeta,
-                            timeoutMs: AIService.computeTimeoutMs(base64Images.length)
+                            timeoutMs: AIService.REPORT_TIMEOUT_MS
                         });
                     } catch (imgErr) {
                         if ((imgErr && imgErr.isCancelled) || isStale()) throw imgErr;
@@ -3941,6 +3943,38 @@ function setupEventListeners() {
             return;
         }
     });
+
+    // Tự động định dạng dấu phân cách hàng nghìn khi người dùng gõ vào ô Chi phí (VNĐ), giữ nguyên vị trí con trỏ
+    const recordCostInput = document.getElementById('record-cost');
+    if (recordCostInput) {
+        recordCostInput.addEventListener('input', () => {
+            const raw = recordCostInput.value;
+            const selStart = recordCostInput.selectionStart ?? raw.length;
+            const digitsBeforeCursor = raw.slice(0, selStart).replace(/\D+/g, '').length;
+            const digitsOnly = raw.replace(/\D+/g, '');
+            const formatted = digitsOnly ? UI.formatCostInput(digitsOnly) : '';
+            if (formatted === raw) return;
+            recordCostInput.value = formatted;
+            try {
+                let seenDigits = 0;
+                let nextPos = formatted.length;
+                if (digitsBeforeCursor === 0) {
+                    nextPos = 0;
+                } else {
+                    for (let i = 0; i < formatted.length; i++) {
+                        if (/\d/.test(formatted[i])) {
+                            seenDigits += 1;
+                            if (seenDigits === digitsBeforeCursor) {
+                                nextPos = i + 1;
+                                break;
+                            }
+                        }
+                    }
+                }
+                recordCostInput.setSelectionRange(nextPos, nextPos);
+            } catch (e) {}
+        });
+    }
 
     // Dynamic Fields Logic
     document.getElementById('btn-add-dynamic-field').addEventListener('click', () => {

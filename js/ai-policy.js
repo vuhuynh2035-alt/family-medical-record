@@ -728,6 +728,8 @@ const AIConfig = {
                 p1.textContent = `API MIỄN PHÍ của ${info.providerName} đã hết ${this.kindRule(info.provider, info.kind || 'day').label}. Hạn mức miễn phí sẽ phục hồi lúc ${this.formatReset(info.resetAt)}. Bạn có đồng ý chuyển sang API TRẢ PHÍ để hoàn tất tác vụ đang làm không?`;
             } else if (info.reason === 'overload') {
                 p1.textContent = `Máy chủ MIỄN PHÍ của ${info.providerName} hiện đang quá tải tạm thời (503 High Demand). Bạn có đồng ý chuyển sang API TRẢ PHÍ để hoàn tất tác vụ đang làm không?`;
+            } else if (info.reason === 'timeout') {
+                p1.textContent = `API MIỄN PHÍ của ${info.providerName} phản hồi quá chậm nên chưa tạo xong báo cáo. Đây chưa phải thông báo hết hạn mức. Bạn có đồng ý chuyển sang API TRẢ PHÍ để hoàn tất tác vụ đang làm không?`;
             } else if (info.reason === 'freeoff') {
                 p1.textContent = `API MIỄN PHÍ của ${info.providerName} đang TẮT. Tác vụ này sẽ dùng API TRẢ PHÍ. Bạn có đồng ý không?`;
             } else {
