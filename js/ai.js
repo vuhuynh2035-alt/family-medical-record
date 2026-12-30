@@ -1247,7 +1247,7 @@ Vui lòng phân tích và xuất Báo cáo Đánh giá Xu hướng Sức khỏe 
     },
 
     // 3. Tra cứu chuyên sâu về bệnh
-    async searchDiseaseInfo(diseaseName) {
+    async searchDiseaseInfo(diseaseName, opts = {}) {
         // Lưu ý: đầu vào có thể là một chẩn đoán chính thức ("Trào ngược dạ dày") HOẶC chỉ là
         // tóm tắt kết quả xét nghiệm/triệu chứng (khi hồ sơ chưa có kết luận của bác sĩ, ví dụ
         // phiếu xét nghiệm máu chưa được bác sĩ chẩn đoán) — nên prompt không mặc định đây đã
@@ -1264,7 +1264,7 @@ Vui lòng cung cấp một bài viết tham khảo y khoa chi tiết, sử dụn
 
 Hãy viết với văn phong đồng cảm, khoa học, chính xác, nhưng dễ hiểu đối với người không có chuyên môn y tế. Nếu thông tin đầu vào chưa đủ để kết luận chắc chắn, hãy nói rõ đây chỉ là tham khảo và khuyên bệnh nhân gặp bác sĩ để có chẩn đoán chính xác.`;
 
-        return await this.route('search', prompt + this.getLanguagePromptInstruction(), { temperature: 0.2, cacheable: true });
+        return await this.route('search', prompt + this.getLanguagePromptInstruction(), { temperature: 0.2, cacheable: !(opts && opts.skipCache) });
     },
 
     /**

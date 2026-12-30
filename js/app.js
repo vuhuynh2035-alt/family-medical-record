@@ -669,7 +669,7 @@ window.returnHomeAfterPaidDeclined = () => {
 
 const CURRENT_APP_VERSION = 'v2.9.123';
 const APP_CHANGELOG = {
-    'latest': '• Tạo Báo cáo đánh giá được chờ lâu hơn: API miễn phí viết báo cáo nhiều trang không còn bị cắt sau khoảng 24 giây. Nếu nhánh miễn phí vẫn quá chậm, app hỏi chuyển sang API trả phí để làm tiếp.\n• Ô «Chi phí (VNĐ)» tự động hiển thị dấu chấm phân cách hàng nghìn (ví dụ: 30.490.000) khi AI điền, khi sửa hồ sơ và ngay khi gõ số giúp đọc số tiền lớn dễ dàng, chính xác.\n• Bổ sung nút «Thư mục» và kéo-thả nguyên thư mục ở mục Quét thông minh: cho phép chọn cả thư mục chứa các tệp PDF/ảnh xét nghiệm cùng lúc (tự động lọc bỏ tệp rác hệ thống và sắp xếp đúng thứ tự tên tệp).\n• Khắc phục lỗi treo quá thời gian chờ tối đa khi đọc nhiều ảnh trên dòng Gemini 3 và tự động cập nhật Báo cáo đánh giá khi tải thêm ảnh lần 2.',
+    'latest': '• Tự động lưu toàn bộ Phân tích AI, Tra cứu chuyên sâu, Đánh giá xu hướng và Báo cáo quét AI vào «Kho thư mục Đánh giá AI» riêng trên máy: phân theo thư mục từng người -> từng loại đánh giá -> đặt tên và sắp xếp theo thời gian để dễ tìm lại, nghe đọc hoặc cho AI phân tích lại.\n• Tạo Báo cáo đánh giá được chờ lâu hơn: API miễn phí viết báo cáo nhiều trang không còn bị cắt sau khoảng 24 giây. Nếu nhánh miễn phí vẫn quá chậm, app hỏi chuyển sang API trả phí để làm tiếp.\n• Ô «Chi phí (VNĐ)» tự động hiển thị dấu chấm phân cách hàng nghìn (ví dụ: 30.490.000) dễ đọc.\n• Bổ sung nút «Thư mục» và kéo-thả nguyên thư mục ở mục Quét thông minh PDF/ảnh.',
     'v2.9.107': '• Sửa lỗi ứng dụng tự tải lại liên tục khi mở (Service Worker chiếm quyền điều khiển rồi bắt trình duyệt reload).\n• Tải mã nguồn từ mạng trước, chỉ dùng bản nhớ tạm khi mất mạng — tránh kẹt một bản JavaScript cũ làm trang không chạy.\n• Thanh báo có bản cập nhật không còn che nút Lưu ở các hộp thoại.',
     'v2.9.105': '• Phục hồi giao diện chuẩn (v2.9.91): Màn hình nhỏ (điện thoại thông thường) hiển thị 1 cột rộng rãi, dễ nhìn; Màn hình lớn (máy tính bảng, PC, điện thoại màn hình gập mở rộng) tự động hiển thị 2 cột cân đối, đẹp mắt.\n• Phục hồi thanh Header với các nút Chuông, Trợ giúp, Cài đặt và Tắt app trên cùng 1 hàng gọn gàng, không bị tràn hay mất nút.',
     'v2.9.104': '• Khắc phục hoàn toàn sự cố nút "Đã nắm rõ" trong Thông báo hệ thống: Khi bấm "Đã nắm rõ", thông báo sẽ biến mất ngay lập tức và tự động thu gọn vào mục đã đọc, không còn hiển thị lặp lại.\n• Tối ưu hóa huy hiệu (badge) thông báo và đồng bộ trạng thái đọc trên mọi thiết bị.',
@@ -1966,6 +1966,9 @@ function setupEventListeners() {
             // Add active class
             btn.classList.add('active');
             document.getElementById(btn.dataset.target).classList.add('active');
+            if (btn.dataset.target === 'tab-ai-archive' && typeof window.renderMemberAiArchiveTab === 'function') {
+                window.renderMemberAiArchiveTab();
+            }
 
             // Đổi tab hiển thị nội dung khác hẳn (Hồ sơ / Lịch sử khám / Thống kê / Lịch hẹn) —
             // luôn cuộn về đầu trang để người dùng thấy ngay nội dung mới thay vì vẫn đứng ở vị
@@ -2102,12 +2105,28 @@ function setupEventListeners() {
 
             // Mở xem lại
             div.addEventListener('click', () => {
-                document.querySelector('#modal-ai-assessment .modal-header h3').innerHTML = `<span class="material-symbols-rounded ai-sparkle">history</span> Đánh giá xu hướng sức khỏe (Đã lưu)`;
-                document.getElementById('ai-assessment-loading').classList.add('hidden');
-                document.getElementById('ai-assessment-content').innerHTML = UI.renderMarkdown(r.content);
-                // Gắn metadata để lúc lưu PDF biết tên
-                window.currentTrendMetadata = r; 
-                openModal('modal-ai-assessment');
+                window.currentTrendMetadata = r;
+                const ts = DataManager.formatArchiveTimestamp(r.date);
+                if (typeof window.openSavedAiArchiveItem === 'function') {
+                    window.openSavedAiArchiveItem({
+                        id: 'legacy_tr_' + r.id,
+                        memberId: currentMemberId,
+                        category: 'trend',
+                        createdAt: ts.iso,
+                        timeLabel: ts.timeLabel,
+                        displayTime: ts.displayTime,
+                        fileName: DataManager.buildArchiveFileName('trend', ts.iso, ''),
+                        title: r.title || 'Đánh giá xu hướng sức khỏe',
+                        content: r.content
+                    });
+                } else {
+                    document.querySelector('#modal-ai-assessment .modal-header h3').innerHTML = `<span class="material-symbols-rounded ai-sparkle">history</span> Đánh giá xu hướng sức khỏe (Đã lưu)`;
+                    document.getElementById('ai-assessment-loading').classList.add('hidden');
+                    const contentEl = document.getElementById('ai-assessment-content');
+                    contentEl.innerHTML = UI.renderMarkdown(r.content);
+                    attachSectionTtsButtons(contentEl, 'assessment', '#ai-assessment-content');
+                    openModal('modal-ai-assessment');
+                }
             });
             container.appendChild(div);
         });
@@ -2151,10 +2170,24 @@ function setupEventListeners() {
                 content: mdText
             };
             
-            // TỰ ĐỘNG LƯU ĐỂ TRÁNH MẤT KHI VUỐT ĐÓNG
+            // TỰ ĐỘNG LƯU ĐỂ TRÁNH MẤT KHI VUỐT ĐÓNG & ĐỒNG BỘ VÀO KHO THƯ MỤC ĐÁNH GIÁ AI
             window.currentTrendMetadata.id = 'tr_' + Date.now();
             DataManager.saveTrendReport(currentMemberId, window.currentTrendMetadata);
+            const savedArchive = DataManager.saveAiArchiveItem(currentMemberId, {
+                category: 'trend',
+                createdAt: window.currentTrendMetadata.date,
+                trendReportId: window.currentTrendMetadata.id,
+                title: 'Đánh giá xu hướng sức khỏe',
+                subtitle: `Tổng hợp từ ${records.length} hồ sơ`,
+                provider: pName,
+                content: mdText
+            });
             renderTrendReportsList();
+            if (typeof window.renderMemberAiArchiveTab === 'function') window.renderMemberAiArchiveTab();
+            if (savedArchive && typeof window.syncAssessmentArchiveBar === 'function') {
+                const trendList = DataManager.getAiArchiveByMember(currentMemberId).filter(x => x.category === 'trend');
+                window.syncAssessmentArchiveBar(savedArchive, trendList);
+            }
         } catch (err) {
             loading.classList.add('hidden');
             content.innerHTML = `<p style="color:var(--danger);">Lỗi khi liên hệ AI: ${err.message}</p>`;
@@ -2248,7 +2281,18 @@ function setupEventListeners() {
         });
         recordData.dynamicFields = dynamicFields;
         
-        DataManager.saveRecord(currentMemberId, recordData);
+        const prevRecord = recordData.id ? DataManager.getRecords(currentMemberId).find(x => x.id === recordData.id) : null;
+        const savedRecord = DataManager.saveRecord(currentMemberId, recordData);
+        if (savedRecord.comprehensiveReport && (!prevRecord || prevRecord.comprehensiveReport !== savedRecord.comprehensiveReport)) {
+            DataManager.saveAiArchiveItem(currentMemberId, {
+                category: 'ocr_report',
+                recordId: savedRecord.id,
+                title: `Báo cáo quét AI — ${savedRecord.hospital || 'Hồ sơ khám'}`,
+                subtitle: [savedRecord.date ? `Ngày khám: ${UI.formatDate(savedRecord.date)}` : '', savedRecord.disease || ''].filter(Boolean).join(' · '),
+                provider: getProviderDisplayName(DataManager.getProviderOcr()),
+                content: savedRecord.comprehensiveReport
+            });
+        }
         if (typeof window.resetRecordAiScanState === 'function') window.resetRecordAiScanState();
         closeModal('modal-record');
         reloadRecordsAndStats();
@@ -2403,33 +2447,8 @@ function setupEventListeners() {
         const btnAi = e.target.closest('.btn-ai-assessment') || e.target.closest('.btn-ai-eval');
         if (btnAi) {
             const id = btnAi.dataset.id;
-            const record = currentRecords.find(r => r.id === id);
-            const member = DataManager.getMemberById(currentMemberId);
-            
-            if (record && member) {
-                const activeProvider = DataManager.getProviderAssessment();
-                const pName = getProviderDisplayName(activeProvider);
-                
-                document.querySelector('#modal-ai-assessment .modal-header h3').innerHTML = `<span class="material-symbols-rounded ai-sparkle">psychiatry</span> ${pName} Nhận xét tình trạng`;
-                openModal('modal-ai-assessment');
-                const loading = document.getElementById('ai-assessment-loading');
-                const content = document.getElementById('ai-assessment-content');
-                
-                loading.innerHTML = `<span class="loading-spinner"></span> ${pName} đang tổng hợp và phân tích hồ sơ...`;
-                loading.classList.remove('hidden');
-                content.innerHTML = '';
-                
-                try {
-                    const mdText = await AIService.generateHealthAssessment(record, member);
-                    content.innerHTML = UI.renderMarkdown(mdText);
-            
-            // Nút "Nghe phần này" cho từng tiêu đề (xem attachSectionTtsButtons)
-            attachSectionTtsButtons(content, 'assessment', '#ai-assessment-content');
-                } catch (err) {
-                    content.innerHTML = `<p style="color:var(--danger);">Lỗi khi liên hệ AI: ${err.message}</p>`;
-                } finally {
-                    loading.classList.add('hidden');
-                }
+            if (id && typeof window.openRecordAiAssessment === 'function') {
+                await window.openRecordAiAssessment(currentMemberId, id, false);
             }
             return;
         }
@@ -2437,26 +2456,10 @@ function setupEventListeners() {
         const btnSearch = e.target.closest('.btn-search-disease');
         if (btnSearch) {
             const disease = btnSearch.dataset.disease;
+            const recId = btnSearch.dataset.id || null;
             if (!disease) return;
-            
-            const activeProvider = DataManager.getProviderSearch();
-            const pName = getProviderDisplayName(activeProvider);
-            
-            document.querySelector('#modal-ai-assessment .modal-header h3').innerHTML = `<span class="material-symbols-rounded ai-sparkle">travel_explore</span> Tra cứu chuyên sâu (${pName})`;
-            openModal('modal-ai-assessment');
-            const loading = document.getElementById('ai-assessment-loading');
-            const content = document.getElementById('ai-assessment-content');
-            
-            loading.innerHTML = `<span class="loading-spinner"></span> ${pName} đang tra cứu chuyên sâu về "${disease}"... Xin vui lòng chờ.`;
-            loading.classList.remove('hidden');
-            content.innerHTML = '';
-            try {
-                const aiResult = await AIService.searchDiseaseInfo(disease);
-                loading.classList.add('hidden');
-                content.innerHTML = UI.renderMarkdown(aiResult);
-            } catch (err) {
-                loading.classList.add('hidden');
-                content.innerHTML = `<p style="color:var(--danger);">Lỗi khi liên hệ AI: ${err.message}</p>`;
+            if (typeof window.openRecordDiseaseSearch === 'function') {
+                await window.openRecordDiseaseSearch(currentMemberId, recId, disease, false);
             }
             return;
         }
@@ -3526,32 +3529,42 @@ function setupEventListeners() {
 
     document.getElementById('btn-download-assessment-pdf').addEventListener('click', async () => {
         const element = document.getElementById('ai-assessment-content');
-        let rawTitle = document.querySelector('#modal-ai-assessment .modal-header h3').innerText.trim();
-        const titleText = rawTitle.replace(/psychiatry|travel_explore|auto_awesome|history/g, '').trim() || 'AI_Assessment';
+        let pdfBaseName = '';
+        if (window.currentArchiveItem && window.currentArchiveItem.fileName) {
+            const mem = DataManager.getMemberById(window.currentArchiveItem.memberId);
+            const memSlug = mem ? DataManager._slugifyHint(mem.nickname || mem.name) : '';
+            pdfBaseName = (memSlug ? memSlug + '_' : '') + window.currentArchiveItem.fileName;
+        } else {
+            let rawTitle = document.querySelector('#modal-ai-assessment .modal-header h3').innerText.trim();
+            pdfBaseName = (rawTitle.replace(/psychiatry|travel_explore|auto_awesome|history/g, '').trim() || 'AI_Assessment').replace(/\s+/g, '_');
+        }
         
         // Save locally if this is a trend evaluation
         if (window.currentTrendMetadata) {
-            // Check if already saved by id
             const existing = DataManager.getTrendReports(currentMemberId).find(x => x.id === window.currentTrendMetadata.id);
             if (!existing) {
-                // If it doesn't have an ID yet, it's newly created. Save it.
                 DataManager.saveTrendReport(currentMemberId, window.currentTrendMetadata);
                 showToast('Đã lưu bản đánh giá vào hồ sơ!');
-                // We don't have the exact ID returned since saveTrendReport assigns it, 
-                // but we can set a dummy id to prevent saving again.
-                window.currentTrendMetadata.id = 'saved'; 
+                window.currentTrendMetadata.id = 'saved';
             }
         }
         
-        await downloadPdf(element, `${titleText}.pdf`.replace(/\s+/g, '_'));
+        await downloadPdf(element, `${pdfBaseName}.pdf`);
     });
 
     // Thêm nút chia sẻ cho Đánh Giá AI
     document.getElementById('btn-share-assessment').addEventListener('click', async () => {
         const element = document.getElementById('ai-assessment-content');
-        let rawTitle = document.querySelector('#modal-ai-assessment .modal-header h3').innerText.trim();
-        const titleText = rawTitle.replace(/psychiatry|travel_explore|auto_awesome/g, '').trim() || 'AI_Assessment';
-        await sharePdf(element, `${titleText}.pdf`.replace(/\s+/g, '_'));
+        let pdfBaseName = '';
+        if (window.currentArchiveItem && window.currentArchiveItem.fileName) {
+            const mem = DataManager.getMemberById(window.currentArchiveItem.memberId);
+            const memSlug = mem ? DataManager._slugifyHint(mem.nickname || mem.name) : '';
+            pdfBaseName = (memSlug ? memSlug + '_' : '') + window.currentArchiveItem.fileName;
+        } else {
+            let rawTitle = document.querySelector('#modal-ai-assessment .modal-header h3').innerText.trim();
+            pdfBaseName = (rawTitle.replace(/psychiatry|travel_explore|auto_awesome|history/g, '').trim() || 'AI_Assessment').replace(/\s+/g, '_');
+        }
+        await sharePdf(element, `${pdfBaseName}.pdf`);
     });
 
     // Image Viewer Logic
@@ -4397,6 +4410,7 @@ function reloadRecordsAndStats() {
     updateTypeAutocomplete(currentRecords);
     applyFilters(); // Render with current filters
     UI.renderStatistics(currentRecords);
+    if (typeof window.renderMemberAiArchiveTab === 'function') window.renderMemberAiArchiveTab();
 
     // Xóa trùng lặp tự động mỗi khi load hồ sơ
     if (DataManager.deduplicateReminders()) {
@@ -5487,6 +5501,16 @@ document.addEventListener('click', async (e) => {
                 const analysis = await AIService.analyzeMedications(record.treatment);
                 record.medicationAnalysis = analysis;
                 DataManager.saveRecord(currentMemberId, record);
+                DataManager.saveAiArchiveItem(currentMemberId, {
+                    category: 'ocr_report',
+                    isMedAnalysis: true,
+                    recordId: record.id,
+                    title: `Phân tích đơn thuốc — ${record.hospital || 'Hồ sơ khám'}`,
+                    subtitle: [record.date ? `Ngày khám: ${UI.formatDate(record.date)}` : '', record.disease || ''].filter(Boolean).join(' · '),
+                    provider: getProviderDisplayName(DataManager.getProviderChat()),
+                    content: analysis
+                });
+                if (typeof window.renderMemberAiArchiveTab === 'function') window.renderMemberAiArchiveTab();
                 await UI.renderRecordDetailModal(record);
             } catch (err) {
                 alert("Lỗi khi phân tích thuốc: " + err.message);
@@ -7472,3 +7496,514 @@ window.exportCancelICS = async function(planOrReminder) {
         }
     }
 };
+
+// ==================== KHO THƯ MỤC LƯU TRỮ ĐÁNH GIÁ AI (THEO TỪNG NGƯỜI -> TỪNG LOẠI -> THỨ TỰ THỜI GIAN) ====================
+(function initAiArchiveFolderSystem() {
+    const CATEGORY_ORDER = ['assessment', 'search', 'trend', 'ocr_report'];
+
+    function getMemberFolderName(member) {
+        if (!member) return 'Thành viên';
+        return (member.nickname ? `${member.nickname} (${member.name})` : member.name) || 'Thành viên';
+    }
+
+    function hideAssessmentArchiveBar() {
+        document.getElementById('ai-assessment-archive-bar')?.classList.add('hidden');
+        window.currentArchiveItem = null;
+    }
+
+    window.syncAssessmentArchiveBar = function(item, siblingVersions = []) {
+        const bar = document.getElementById('ai-assessment-archive-bar');
+        const pathEl = document.getElementById('ai-assessment-archive-path');
+        const rerunBtn = document.getElementById('btn-rerun-ai-assessment');
+        const rerunLabel = document.getElementById('btn-rerun-ai-label');
+        const jumpBtn = document.getElementById('btn-jump-ai-archive');
+        const verRow = document.getElementById('ai-assessment-version-row');
+        const verSel = document.getElementById('ai-assessment-version-select');
+        if (!bar || !item) return;
+
+        window.currentArchiveItem = item;
+        const member = DataManager.getMemberById(item.memberId);
+        const cat = DataManager.AI_ARCHIVE_CATEGORIES[item.category] || DataManager.AI_ARCHIVE_CATEGORIES.assessment;
+        const memFolder = member ? (member.nickname || member.name) : 'Thành viên';
+        if (pathEl) {
+            pathEl.textContent = `${memFolder} / ${cat.shortLabel} / ${item.fileName}`;
+        }
+
+        // Cấu hình nút "Cho AI đọc / phân tích lại"
+        const hasRecord = item.recordId && DataManager.getRecords(item.memberId).some(r => r.id === item.recordId);
+        if (rerunBtn && rerunLabel) {
+            if (item.category === 'assessment' && hasRecord) {
+                rerunLabel.textContent = 'Cho AI phân tích lại';
+                rerunBtn.classList.remove('hidden');
+                rerunBtn.onclick = () => window.openRecordAiAssessment(item.memberId, item.recordId, true);
+            } else if (item.category === 'search' && (item.searchQuery || item.title)) {
+                rerunLabel.textContent = 'Cho AI tra cứu lại';
+                rerunBtn.classList.remove('hidden');
+                rerunBtn.onclick = () => window.openRecordDiseaseSearch(item.memberId, item.recordId, item.searchQuery || item.title, true);
+            } else if (item.category === 'trend' && DataManager.getRecords(item.memberId).length > 0) {
+                rerunLabel.textContent = 'Đánh giá xu hướng lại';
+                rerunBtn.classList.remove('hidden');
+                rerunBtn.onclick = () => {
+                    currentMemberId = item.memberId;
+                    document.getElementById('btn-create-new-trend')?.click();
+                };
+            } else {
+                rerunBtn.classList.add('hidden');
+                rerunBtn.onclick = null;
+            }
+        }
+
+        if (jumpBtn) {
+            jumpBtn.onclick = () => {
+                closeModal('modal-ai-assessment');
+                window.openAiArchiveModal(item.memberId, item.category);
+            };
+        }
+
+        const versions = Array.isArray(siblingVersions) && siblingVersions.length > 0 ? siblingVersions : [item];
+        if (verRow && verSel) {
+            if (versions.length > 1) {
+                verSel.innerHTML = '';
+                versions.forEach((v, idx) => {
+                    const opt = document.createElement('option');
+                    opt.value = v.id;
+                    opt.textContent = `${v.displayTime} — ${v.fileName}${idx === 0 ? ' (Mới nhất)' : ''}`;
+                    verSel.appendChild(opt);
+                });
+                verSel.value = item.id;
+                verSel.onchange = () => {
+                    const chosen = versions.find(x => x.id === verSel.value);
+                    if (chosen) window.openSavedAiArchiveItem(chosen, versions, false);
+                };
+                verRow.classList.remove('hidden');
+            } else {
+                verRow.classList.add('hidden');
+            }
+        }
+
+        bar.classList.remove('hidden');
+    };
+
+    window.openSavedAiArchiveItem = function(item, siblingVersions = null, autoSpeak = false) {
+        if (!item) return;
+        if (item.category !== 'trend') window.currentTrendMetadata = null;
+        const cat = DataManager.AI_ARCHIVE_CATEGORIES[item.category] || DataManager.AI_ARCHIVE_CATEGORIES.assessment;
+        const headerH3 = document.querySelector('#modal-ai-assessment .modal-header h3');
+        if (headerH3) {
+            headerH3.innerHTML = `<span class="material-symbols-rounded ai-sparkle">${UI.escapeHtml(cat.icon)}</span> ${UI.escapeHtml(cat.shortLabel)} (Đã lưu · ${UI.escapeHtml(item.displayTime || '')})`;
+        }
+
+        const loading = document.getElementById('ai-assessment-loading');
+        const content = document.getElementById('ai-assessment-content');
+        if (loading) loading.classList.add('hidden');
+        if (content) {
+            content.innerHTML = UI.renderMarkdown(item.content || '');
+            if (typeof attachSectionTtsButtons === 'function') {
+                attachSectionTtsButtons(content, 'assessment', '#ai-assessment-content');
+            }
+        }
+
+        let versions = siblingVersions;
+        if (!versions) {
+            if (item.category === 'assessment' && item.recordId) {
+                versions = DataManager.getAiArchivesForRecord(item.memberId, item.recordId, 'assessment');
+            } else if (item.category === 'search') {
+                versions = DataManager.getAiArchivesForRecord(item.memberId, item.recordId, 'search', item.searchQuery || item.title);
+            } else if (item.category === 'trend') {
+                versions = DataManager.getAiArchiveByMember(item.memberId).filter(x => x.category === 'trend');
+            } else {
+                versions = [item];
+            }
+        }
+        window.syncAssessmentArchiveBar(item, versions);
+        openModal('modal-ai-assessment');
+
+        if (autoSpeak) {
+            setTimeout(() => {
+                if (typeof TTSService !== 'undefined' && TTSService.isPlaying) TTSService.stop();
+                document.getElementById('btn-speak-assessment')?.click();
+            }, 150);
+        }
+    };
+
+    window.openRecordAiAssessment = async function(memberId, recordId, forceRefresh = false) {
+        const member = DataManager.getMemberById(memberId);
+        const records = DataManager.getRecords(memberId);
+        const record = records.find(r => r.id === recordId);
+        if (!member || !record) return;
+
+        const existing = DataManager.getAiArchivesForRecord(memberId, recordId, 'assessment');
+        if (existing.length > 0 && !forceRefresh) {
+            window.openSavedAiArchiveItem(existing[0], existing, false);
+            return;
+        }
+
+        window.currentTrendMetadata = null;
+        hideAssessmentArchiveBar();
+        const activeProvider = DataManager.getProviderAssessment();
+        const pName = getProviderDisplayName(activeProvider);
+
+        document.querySelector('#modal-ai-assessment .modal-header h3').innerHTML = `<span class="material-symbols-rounded ai-sparkle">psychiatry</span> ${UI.escapeHtml(pName)} Nhận xét tình trạng`;
+        openModal('modal-ai-assessment');
+        const loading = document.getElementById('ai-assessment-loading');
+        const content = document.getElementById('ai-assessment-content');
+        loading.innerHTML = `<span class="loading-spinner"></span> ${UI.escapeHtml(pName)} đang tổng hợp và phân tích hồ sơ...`;
+        loading.classList.remove('hidden');
+        content.innerHTML = '';
+
+        try {
+            const mdText = await AIService.generateHealthAssessment(record, member);
+            loading.classList.add('hidden');
+            const savedItem = DataManager.saveAiArchiveItem(memberId, {
+                category: 'assessment',
+                recordId: record.id,
+                title: [record.hospital || 'Hồ sơ khám', record.disease || ''].filter(Boolean).join(' — '),
+                subtitle: [record.date ? `Ngày khám: ${UI.formatDate(record.date)}` : '', record.doctor ? `BS: ${record.doctor}` : ''].filter(Boolean).join(' · '),
+                provider: pName,
+                content: mdText
+            });
+            const allVersions = DataManager.getAiArchivesForRecord(memberId, recordId, 'assessment');
+            if (memberId === currentMemberId) reloadRecordsAndStats();
+            renderAiArchiveModalIfOpen();
+            if (savedItem) {
+                window.openSavedAiArchiveItem(savedItem, allVersions, false);
+                showToast(`Đã tự động lưu Phân tích AI (${savedItem.fileName})`, 'success');
+            } else {
+                content.innerHTML = UI.renderMarkdown(mdText);
+                if (typeof attachSectionTtsButtons === 'function') attachSectionTtsButtons(content, 'assessment', '#ai-assessment-content');
+            }
+        } catch (err) {
+            loading.classList.add('hidden');
+            content.innerHTML = `<p style="color:var(--danger);">Lỗi khi liên hệ AI: ${UI.escapeHtml(err.message)}</p>`;
+        }
+    };
+
+    window.openRecordDiseaseSearch = async function(memberId, recordId, searchQuery, forceRefresh = false) {
+        if (!memberId || !searchQuery) return;
+        const records = DataManager.getRecords(memberId);
+        const record = recordId ? records.find(r => r.id === recordId) : null;
+
+        const existing = DataManager.getAiArchivesForRecord(memberId, recordId, 'search', searchQuery);
+        if (existing.length > 0 && !forceRefresh) {
+            window.openSavedAiArchiveItem(existing[0], existing, false);
+            return;
+        }
+
+        window.currentTrendMetadata = null;
+        hideAssessmentArchiveBar();
+        const activeProvider = DataManager.getProviderSearch();
+        const pName = getProviderDisplayName(activeProvider);
+
+        document.querySelector('#modal-ai-assessment .modal-header h3').innerHTML = `<span class="material-symbols-rounded ai-sparkle">travel_explore</span> Tra cứu chuyên sâu (${UI.escapeHtml(pName)})`;
+        openModal('modal-ai-assessment');
+        const loading = document.getElementById('ai-assessment-loading');
+        const content = document.getElementById('ai-assessment-content');
+        loading.innerHTML = `<span class="loading-spinner"></span> ${UI.escapeHtml(pName)} đang tra cứu chuyên sâu về "${UI.escapeHtml(searchQuery)}"... Xin vui lòng chờ.`;
+        loading.classList.remove('hidden');
+        content.innerHTML = '';
+
+        try {
+            const aiResult = await AIService.searchDiseaseInfo(searchQuery, { skipCache: !!forceRefresh });
+            loading.classList.add('hidden');
+            const savedItem = DataManager.saveAiArchiveItem(memberId, {
+                category: 'search',
+                recordId: record ? record.id : (recordId || null),
+                searchQuery,
+                title: searchQuery,
+                subtitle: record ? `Từ hồ sơ: ${record.hospital || ''} (${UI.formatDate(record.date)})` : 'Tra cứu y khoa chuyên sâu',
+                provider: pName,
+                content: aiResult
+            });
+            const allVersions = DataManager.getAiArchivesForRecord(memberId, recordId, 'search', searchQuery);
+            if (memberId === currentMemberId) reloadRecordsAndStats();
+            renderAiArchiveModalIfOpen();
+            if (savedItem) {
+                window.openSavedAiArchiveItem(savedItem, allVersions, false);
+                showToast(`Đã tự động lưu Tra cứu chuyên sâu (${savedItem.fileName})`, 'success');
+            } else {
+                content.innerHTML = UI.renderMarkdown(aiResult);
+                if (typeof attachSectionTtsButtons === 'function') attachSectionTtsButtons(content, 'assessment', '#ai-assessment-content');
+            }
+        } catch (err) {
+            loading.classList.add('hidden');
+            content.innerHTML = `<p style="color:var(--danger);">Lỗi khi liên hệ AI: ${UI.escapeHtml(err.message)}</p>`;
+        }
+    };
+
+    /**
+     * Vẽ cây thư mục đánh giá AI: Thư mục từng người -> Thư mục con từng loại -> Danh sách bản lưu đặt tên theo thời gian.
+     */
+    function renderArchiveFolderTree(container, { memberIds, searchText = '', categoryFilter = 'all', sortOrder = 'desc', showMemberFolderWrapper = true }) {
+        if (!container) return;
+        container.innerHTML = '';
+        const members = DataManager.getMembers().filter(m => !memberIds || memberIds.includes(m.id));
+        if (members.length === 0) {
+            container.innerHTML = '<div class="neumorphic-panel" style="padding: 24px; text-align: center; color: var(--text-muted);">Chưa có thành viên nào trong ứng dụng.</div>';
+            return;
+        }
+
+        const q = String(searchText || '').trim().toLowerCase();
+        let totalRenderedItems = 0;
+
+        members.forEach(member => {
+            const allItems = DataManager.getAiArchiveByMember(member.id, sortOrder);
+            const filtered = allItems.filter(item => {
+                if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
+                if (!q) return true;
+                const haystack = [
+                    getMemberFolderName(member),
+                    item.fileName,
+                    item.displayTime,
+                    item.title,
+                    item.subtitle,
+                    item.searchQuery,
+                    item.provider,
+                    (DataManager.AI_ARCHIVE_CATEGORIES[item.category]?.label || ''),
+                    (item.content || '').slice(0, 2000)
+                ].join(' ').toLowerCase();
+                return haystack.includes(q);
+            });
+
+            if (filtered.length === 0 && (q || categoryFilter !== 'all') && members.length > 1) {
+                return;
+            }
+            totalRenderedItems += filtered.length;
+
+            // Thư mục cấp 1: Theo từng người
+            const personWrapper = document.createElement(showMemberFolderWrapper ? 'details' : 'div');
+            if (showMemberFolderWrapper) personWrapper.open = true;
+            personWrapper.className = 'neumorphic-panel ai-archive-person-folder';
+            personWrapper.dataset.memberId = member.id;
+            personWrapper.style.cssText = 'padding: 12px 14px; border-radius: 14px; border-left: 4px solid var(--primary-blue);';
+
+            let categoriesContainer = personWrapper;
+            if (showMemberFolderWrapper) {
+                const summary = document.createElement('summary');
+                summary.style.cssText = 'cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; color: var(--primary-blue); list-style: none;';
+                summary.innerHTML = `
+                    <span style="display: inline-flex; align-items: center; gap: 8px;">
+                        <span class="material-symbols-rounded" style="color: #d97706; font-size: 22px;">folder</span>
+                        <span>Thư mục: ${UI.escapeHtml(getMemberFolderName(member))}</span>
+                    </span>
+                    <span style="font-size: 12px; padding: 2px 10px; border-radius: 12px; background: rgba(37,99,235,0.1); color: var(--primary-blue); font-weight: 600;">
+                        ${filtered.length} bản lưu
+                    </span>
+                `;
+                personWrapper.appendChild(summary);
+                categoriesContainer = document.createElement('div');
+                categoriesContainer.style.cssText = 'margin-top: 12px; display: flex; flex-direction: column; gap: 10px; padding-left: 6px;';
+                personWrapper.appendChild(categoriesContainer);
+            } else {
+                personWrapper.style.display = 'flex';
+                personWrapper.style.flexDirection = 'column';
+                personWrapper.style.gap = '10px';
+            }
+
+            if (filtered.length === 0) {
+                const emptyMsg = document.createElement('div');
+                emptyMsg.style.cssText = 'padding: 14px; text-align: center; color: var(--text-muted); font-size: 13px;';
+                emptyMsg.textContent = (q || categoryFilter !== 'all')
+                    ? 'Không có bản đánh giá nào khớp bộ lọc tìm kiếm.'
+                    : 'Thư mục này chưa có bản đánh giá AI nào. Khi bạn bấm «Phân tích AI», «Tra cứu» hoặc «Đánh giá xu hướng» trên hồ sơ, kết quả sẽ tự động lưu vào đây.';
+                categoriesContainer.appendChild(emptyMsg);
+                container.appendChild(personWrapper);
+                return;
+            }
+
+            // Thư mục cấp 2: Chia theo từng loại đánh giá
+            CATEGORY_ORDER.forEach(catId => {
+                const catItems = filtered.filter(x => x.category === catId);
+                if (catItems.length === 0) return;
+                const catDef = DataManager.AI_ARCHIVE_CATEGORIES[catId];
+
+                const catDetails = document.createElement('details');
+                catDetails.open = true;
+                catDetails.className = 'ai-archive-category-folder';
+                catDetails.dataset.category = catId;
+                catDetails.style.cssText = `background: rgba(0,0,0,0.02); border: 1px solid rgba(0,0,0,0.07); border-left: 3px solid ${catDef.color}; border-radius: 10px; padding: 8px 10px;`;
+
+                const catSum = document.createElement('summary');
+                catSum.style.cssText = `cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 8px; font-weight: 700; font-size: 13.5px; color: ${catDef.color};`;
+                catSum.innerHTML = `
+                    <span style="display: inline-flex; align-items: center; gap: 6px;">
+                        <span class="material-symbols-rounded" style="font-size: 19px;">folder_open</span>
+                        <span>${UI.escapeHtml(catDef.label)}</span>
+                    </span>
+                    <span style="font-size: 11.5px; padding: 1px 8px; border-radius: 10px; background: rgba(0,0,0,0.06); color: var(--text-color);">
+                        ${catItems.length}
+                    </span>
+                `;
+                catDetails.appendChild(catSum);
+
+                // Cấp 3: Các tệp đánh giá đặt tên theo thời gian & xếp theo thứ tự thời gian
+                const itemsBox = document.createElement('div');
+                itemsBox.style.cssText = 'margin-top: 8px; display: flex; flex-direction: column; gap: 8px;';
+
+                catItems.forEach(item => {
+                    const card = document.createElement('div');
+                    card.className = 'ai-archive-item';
+                    card.dataset.itemId = item.id;
+                    card.style.cssText = 'background: var(--bg-color); border-radius: 9px; padding: 10px 12px; box-shadow: var(--shadow-sm, 0 1px 4px rgba(0,0,0,0.06)); display: flex; flex-direction: column; gap: 6px;';
+
+                    const canRerun = (item.category === 'assessment' && item.recordId && DataManager.getRecords(member.id).some(r => r.id === item.recordId))
+                        || (item.category === 'search' && (item.searchQuery || item.title))
+                        || (item.category === 'trend' && DataManager.getRecords(member.id).length > 0);
+
+                    card.innerHTML = `
+                        <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: wrap;">
+                            <div style="flex: 1; min-width: 180px;">
+                                <div style="font-family: monospace; font-size: 12px; font-weight: 700; color: ${catDef.color}; word-break: break-all; display: flex; align-items: center; gap: 4px;">
+                                    <span class="material-symbols-rounded" style="font-size: 15px;">description</span>
+                                    <span>${UI.escapeHtml(item.fileName)}</span>
+                                </div>
+                                <div style="font-weight: 600; font-size: 13.5px; color: var(--text-color); margin-top: 3px;">
+                                    ${UI.escapeHtml(item.title)}
+                                </div>
+                                <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">
+                                    🕒 ${UI.escapeHtml(item.displayTime)}${item.provider ? ' · 🤖 ' + UI.escapeHtml(item.provider) : ''}${item.subtitle ? ' · ' + UI.escapeHtml(item.subtitle) : ''}
+                                </div>
+                            </div>
+                            <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
+                                <button type="button" class="secondary-btn neumorphic-btn btn-archive-view" style="padding: 4px 9px; font-size: 12px; font-weight: 600; color: var(--primary-blue);">
+                                    <span class="material-symbols-rounded" style="font-size: 15px; vertical-align: middle;">visibility</span> Xem
+                                </button>
+                                <button type="button" class="secondary-btn neumorphic-btn btn-archive-speak" style="padding: 4px 9px; font-size: 12px; font-weight: 600; color: #8e44ad;">
+                                    <span class="material-symbols-rounded" style="font-size: 15px; vertical-align: middle;">volume_up</span> Đọc
+                                </button>
+                                ${canRerun ? `<button type="button" class="secondary-btn neumorphic-btn btn-archive-rerun" title="Cho AI phân tích / tra cứu lại bản mới" style="padding: 4px 9px; font-size: 12px; color: #059669;">
+                                    <span class="material-symbols-rounded" style="font-size: 15px; vertical-align: middle;">refresh</span> Đánh giá lại
+                                </button>` : ''}
+                                ${!item.readOnlyRecordField ? `<button type="button" class="icon-btn danger btn-archive-del" title="Xóa bản lưu này" style="padding: 4px;">
+                                    <span class="material-symbols-rounded" style="font-size: 17px;">delete</span>
+                                </button>` : ''}
+                            </div>
+                        </div>
+                    `;
+
+                    card.querySelector('.btn-archive-view')?.addEventListener('click', () => {
+                        window.openSavedAiArchiveItem(item, null, false);
+                    });
+                    card.querySelector('.btn-archive-speak')?.addEventListener('click', () => {
+                        window.openSavedAiArchiveItem(item, null, true);
+                    });
+                    card.querySelector('.btn-archive-rerun')?.addEventListener('click', async () => {
+                        if (item.category === 'assessment') {
+                            await window.openRecordAiAssessment(member.id, item.recordId, true);
+                        } else if (item.category === 'search') {
+                            await window.openRecordDiseaseSearch(member.id, item.recordId, item.searchQuery || item.title, true);
+                        } else if (item.category === 'trend') {
+                            currentMemberId = member.id;
+                            closeModal('modal-ai-archive');
+                            document.getElementById('btn-create-new-trend')?.click();
+                        }
+                    });
+                    card.querySelector('.btn-archive-del')?.addEventListener('click', async (e) => {
+                        e.stopPropagation();
+                        if (await window.showConfirm(`Xóa bản đánh giá "${item.fileName}" khỏi thư mục của ${member.nickname || member.name}?`)) {
+                            DataManager.deleteAiArchiveItem(member.id, item.id);
+                            if (member.id === currentMemberId) reloadRecordsAndStats();
+                            renderAiArchiveModalIfOpen();
+                            window.renderMemberAiArchiveTab();
+                        }
+                    });
+
+                    itemsBox.appendChild(card);
+                });
+
+                catDetails.appendChild(itemsBox);
+                categoriesContainer.appendChild(catDetails);
+            });
+
+            container.appendChild(personWrapper);
+        });
+
+        if (totalRenderedItems === 0 && (q || categoryFilter !== 'all') && members.length > 1) {
+            container.innerHTML = '<div class="neumorphic-panel" style="padding: 22px; text-align: center; color: var(--text-muted); font-size: 13.5px;">Không tìm thấy bản đánh giá AI nào khớp điều kiện tìm kiếm.</div>';
+        }
+    }
+
+    window.renderMemberAiArchiveTab = function() {
+        if (!currentMemberId) return;
+        const member = DataManager.getMemberById(currentMemberId);
+        const titleEl = document.getElementById('member-ai-archive-folder-title');
+        if (titleEl && member) {
+            const total = DataManager.getAiArchiveByMember(currentMemberId).length;
+            titleEl.textContent = `Thư mục: ${getMemberFolderName(member)} (${total} bản lưu)`;
+        }
+        const treeEl = document.getElementById('member-ai-archive-tree');
+        if (!treeEl) return;
+        renderArchiveFolderTree(treeEl, {
+            memberIds: [currentMemberId],
+            searchText: document.getElementById('member-ai-archive-search')?.value || '',
+            categoryFilter: document.getElementById('member-ai-archive-category')?.value || 'all',
+            sortOrder: document.getElementById('member-ai-archive-sort')?.value || 'desc',
+            showMemberFolderWrapper: false
+        });
+    };
+
+    function populateArchiveMemberDropdown(selectedMemberId = 'all') {
+        const sel = document.getElementById('ai-archive-modal-member');
+        if (!sel) return;
+        const members = DataManager.getMembers();
+        sel.innerHTML = '<option value="all">📁 Tất cả thành viên</option>';
+        members.forEach(m => {
+            const count = DataManager.getAiArchiveByMember(m.id).length;
+            const opt = document.createElement('option');
+            opt.value = m.id;
+            opt.textContent = `📁 ${getMemberFolderName(m)} (${count})`;
+            sel.appendChild(opt);
+        });
+        sel.value = (selectedMemberId && members.some(m => m.id === selectedMemberId)) ? selectedMemberId : 'all';
+    }
+
+    function renderAiArchiveModalTree() {
+        const treeEl = document.getElementById('ai-archive-modal-tree');
+        if (!treeEl) return;
+        const memVal = document.getElementById('ai-archive-modal-member')?.value || 'all';
+        renderArchiveFolderTree(treeEl, {
+            memberIds: memVal === 'all' ? null : [memVal],
+            searchText: document.getElementById('ai-archive-modal-search')?.value || '',
+            categoryFilter: document.getElementById('ai-archive-modal-category')?.value || 'all',
+            sortOrder: document.getElementById('ai-archive-modal-sort')?.value || 'desc',
+            showMemberFolderWrapper: true
+        });
+    }
+
+    function renderAiArchiveModalIfOpen() {
+        const modal = document.getElementById('modal-ai-archive');
+        if (modal && !modal.classList.contains('hidden')) {
+            const curSel = document.getElementById('ai-archive-modal-member')?.value || 'all';
+            populateArchiveMemberDropdown(curSel);
+            renderAiArchiveModalTree();
+        }
+    }
+
+    window.openAiArchiveModal = function(preselectMemberId = 'all', preselectCategory = 'all') {
+        populateArchiveMemberDropdown(preselectMemberId || 'all');
+        const catSel = document.getElementById('ai-archive-modal-category');
+        if (catSel) catSel.value = preselectCategory || 'all';
+        const searchInp = document.getElementById('ai-archive-modal-search');
+        if (searchInp) searchInp.value = '';
+        renderAiArchiveModalTree();
+        openModal('modal-ai-archive');
+    };
+
+    document.addEventListener('DOMContentLoaded', () => {
+        document.getElementById('btn-open-ai-archive-home')?.addEventListener('click', () => {
+            window.openAiArchiveModal('all', 'all');
+        });
+        document.getElementById('btn-open-all-ai-archive-from-tab')?.addEventListener('click', () => {
+            window.openAiArchiveModal('all', 'all');
+        });
+        ['ai-archive-modal-search', 'ai-archive-modal-member', 'ai-archive-modal-category', 'ai-archive-modal-sort'].forEach(id => {
+            const el = document.getElementById(id);
+            if (!el) return;
+            el.addEventListener(el.tagName === 'INPUT' ? 'input' : 'change', renderAiArchiveModalTree);
+        });
+        ['member-ai-archive-search', 'member-ai-archive-category', 'member-ai-archive-sort'].forEach(id => {
+            const el = document.getElementById(id);
+            if (!el) return;
+            el.addEventListener(el.tagName === 'INPUT' ? 'input' : 'change', () => window.renderMemberAiArchiveTab());
+        });
+    });
+})();

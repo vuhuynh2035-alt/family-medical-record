@@ -341,12 +341,26 @@ const UI = {
             if (images.length > 0) {
                 imgBtn = `<span title="Có ${images.length} tệp đính kèm" style="color: var(--text-muted); display: flex; align-items: center; font-size: 13px; margin-right: 10px; flex-shrink: 0;"><span class="material-symbols-rounded" style="font-size: 16px; margin-right: 3px;">attach_file</span>${images.length}</span>`;
             }
-            const aiBtn = `<button class="neumorphic-btn btn-ai-assessment" data-id="${this.escapeHtml(record.id)}" title="AI Phân tích tình trạng" data-help-title="Phân tích bệnh án" data-help-desc="AI sẽ đọc chi tiết hồ sơ này, giải thích các chỉ số và đưa ra lời khuyên dễ hiểu." style="flex: 1; display: flex; align-items: center; justify-content: center; gap: 5px; font-size: 13px;"><span class="material-symbols-rounded ai-sparkle" style="font-size: 18px;">psychiatry</span> Phân tích AI</button>`;
+            const activeMemId = (typeof currentMemberId !== 'undefined' && currentMemberId) ? currentMemberId : null;
+            const searchQuery = (record.disease || record.labs || record.symptoms || record.type || '').trim();
+            const savedAssessCount = (activeMemId && typeof DataManager !== 'undefined' && DataManager.getAiArchivesForRecord)
+                ? DataManager.getAiArchivesForRecord(activeMemId, record.id, 'assessment').length
+                : 0;
+            const savedSearchCount = (activeMemId && searchQuery && typeof DataManager !== 'undefined' && DataManager.getAiArchivesForRecord)
+                ? DataManager.getAiArchivesForRecord(activeMemId, record.id, 'search', searchQuery).length
+                : 0;
+            const assessBadge = savedAssessCount > 0
+                ? `<span style="font-size: 10.5px; padding: 1px 6px; border-radius: 10px; background: rgba(37,99,235,0.12); color: var(--primary-blue); font-weight: 700;" title="Đã lưu ${savedAssessCount} bản đánh giá trên máy">Đã lưu${savedAssessCount > 1 ? ' ' + savedAssessCount : ''}</span>`
+                : '';
+            const searchBadge = savedSearchCount > 0
+                ? `<span style="font-size: 10.5px; padding: 1px 6px; border-radius: 10px; background: rgba(155,89,182,0.14); color: #8e44ad; font-weight: 700;" title="Đã lưu ${savedSearchCount} bản tra cứu trên máy">Đã lưu${savedSearchCount > 1 ? ' ' + savedSearchCount : ''}</span>`
+                : '';
+
+            const aiBtn = `<button class="neumorphic-btn btn-ai-assessment" data-id="${this.escapeHtml(record.id)}" title="${savedAssessCount > 0 ? 'Xem lại bản Phân tích AI đã lưu hoặc cho phân tích lại' : 'AI Phân tích tình trạng'}" data-help-title="Phân tích bệnh án" data-help-desc="Xem lại bản Phân tích AI đã lưu của hồ sơ này hoặc cho AI phân tích lại bản mới." style="flex: 1; display: flex; align-items: center; justify-content: center; gap: 5px; font-size: 13px; flex-wrap: wrap;"><span class="material-symbols-rounded ai-sparkle" style="font-size: 18px;">psychiatry</span> <span>Phân tích AI</span>${assessBadge}</button>`;
             // Hồ sơ chỉ là phiếu xét nghiệm (chưa có chẩn đoán/kết luận của bác sĩ) vẫn cần tra cứu được:
             // dùng chẩn đoán nếu có, nếu không thì lùi về kết quả xét nghiệm/triệu chứng/loại khám.
-            const searchQuery = (record.disease || record.labs || record.symptoms || record.type || '').trim();
             const searchBtn = searchQuery
-                ? `<button class="neumorphic-btn btn-search-disease" data-disease="${this.escapeHtml(searchQuery)}" title="Tra cứu chuyên sâu về ${record.disease ? 'bệnh này' : 'kết quả này'} trên mạng" data-help-title="Tra cứu chuyên sâu" data-help-desc="Sử dụng AI để tìm kiếm thông tin chi tiết và kiến thức y khoa mở rộng về loại bệnh hoặc triệu chứng này." style="flex: 1; display: flex; align-items: center; justify-content: center; gap: 5px; font-size: 13px;"><span class="material-symbols-rounded" style="color: #9b59b6; font-size: 18px;">travel_explore</span> Tra cứu</button>`
+                ? `<button class="neumorphic-btn btn-search-disease" data-id="${this.escapeHtml(record.id)}" data-disease="${this.escapeHtml(searchQuery)}" title="${savedSearchCount > 0 ? 'Xem lại thông tin Tra cứu chuyên sâu đã lưu hoặc cho tra cứu lại' : 'Tra cứu chuyên sâu về ' + (record.disease ? 'bệnh này' : 'kết quả này') + ' trên mạng'}" data-help-title="Tra cứu chuyên sâu" data-help-desc="Xem lại bài Tra cứu chuyên sâu đã lưu trên máy hoặc cho AI tra cứu lại bản mới." style="flex: 1; display: flex; align-items: center; justify-content: center; gap: 5px; font-size: 13px; flex-wrap: wrap;"><span class="material-symbols-rounded" style="color: #9b59b6; font-size: 18px;">travel_explore</span> <span>Tra cứu</span>${searchBadge}</button>`
                 : '';
 
             const el = document.createElement('div');

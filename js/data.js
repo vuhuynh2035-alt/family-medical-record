@@ -272,8 +272,9 @@ const DataManager = {
         let members = this.getMembers();
         members = members.filter(m => m.id !== id);
         localStorage.setItem('family_members', JSON.stringify(members));
-        // Xóa luôn hồ sơ của người này
+        // Xóa luôn hồ sơ & thư mục đánh giá AI của người này
         localStorage.removeItem(`family_records_m_${id}`);
+        localStorage.removeItem(`family_ai_archive_m_${id}`);
         this.isDataChanged = true;
     },
 
@@ -310,17 +311,23 @@ const DataManager = {
         const mIndex = members.findIndex(x => x.id === memberId);
         if (mIndex !== -1) {
             if (!members[mIndex].trendReports) members[mIndex].trendReports = [];
-            members[mIndex].trendReports.push({
-                ...reportData,
-                id: reportData.id || ('tr_' + Date.now())
-            });
+            const id = reportData.id || ('tr_' + Date.now());
+            const entry = { ...reportData, id };
+            const existIdx = members[mIndex].trendReports.findIndex(x => x.id === id);
+            if (existIdx !== -1) {
+                members[mIndex].trendReports[existIdx] = { ...members[mIndex].trendReports[existIdx], ...entry };
+            } else {
+                members[mIndex].trendReports.push(entry);
+            }
             localStorage.setItem('family_members', JSON.stringify(members));
             this.isDataChanged = true;
+            return entry;
         }
+        return null;
     },
     getTrendReports(memberId) {
         const m = this.getMemberById(memberId);
-        return (m && m.trendReports) ? m.trendReports.sort((a,b) => new Date(b.date) - new Date(a.date)) : [];
+        return (m && m.trendReports) ? [...m.trendReports].sort((a,b) => new Date(b.date) - new Date(a.date)) : [];
     },
     deleteTrendReport(memberId, reportId) {
         let members = this.getMembers();
@@ -330,6 +337,199 @@ const DataManager = {
             localStorage.setItem('family_members', JSON.stringify(members));
             this.isDataChanged = true;
         }
+    },
+
+    // ---- THƯ MỤC LƯU TRỮ ĐÁNH GIÁ AI (THEO TỪNG NGƯỜI -> TỪNG LOẠI -> THỜI GIAN) ----
+    AI_ARCHIVE_CATEGORIES: {
+        assessment: { id: 'assessment', label: 'Phân tích AI hồ sơ bệnh án', shortLabel: 'Phân tích AI', slug: 'Phan-tich-AI', icon: 'psychiatry', color: '#2563eb' },
+        search: { id: 'search', label: 'Tra cứu chuyên sâu', shortLabel: 'Tra cứu chuyên sâu', slug: 'Tra-cuu-chuyen-sau', icon: 'travel_explore', color: '#9b59b6' },
+        trend: { id: 'trend', label: 'Đánh giá xu hướng sức khỏe', shortLabel: 'Đánh giá xu hướng', slug: 'Danh-gia-xu-huong', icon: 'trending_up', color: '#059669' },
+        ocr_report: { id: 'ocr_report', label: 'Báo cáo quét AI & Phân tích thuốc', shortLabel: 'Báo cáo quét & Thuốc', slug: 'Bao-cao-AI', icon: 'description', color: '#d97706' }
+    },
+
+    formatArchiveTimestamp(isoOrDate) {
+        const d = isoOrDate ? new Date(isoOrDate) : new Date();
+        const valid = !isNaN(d.getTime()) ? d : new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        const yyyy = valid.getFullYear();
+        const mm = pad(valid.getMonth() + 1);
+        const dd = pad(valid.getDate());
+        const hh = pad(valid.getHours());
+        const mi = pad(valid.getMinutes());
+        const ss = pad(valid.getSeconds());
+        return {
+            iso: valid.toISOString(),
+            timeLabel: `${yyyy}-${mm}-${dd}_${hh}-${mi}-${ss}`,
+            displayTime: `${dd}/${mm}/${yyyy} ${hh}:${mi}:${ss}`
+        };
+    },
+
+    _slugifyHint(text) {
+        if (!text) return '';
+        return String(text)
+            .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+            .replace(/đ/g, 'd').replace(/Đ/g, 'D')
+            .replace(/[^a-zA-Z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 28);
+    },
+
+    buildArchiveFileName(category, createdAt, hint = '') {
+        const cat = this.AI_ARCHIVE_CATEGORIES[category] || this.AI_ARCHIVE_CATEGORIES.assessment;
+        const ts = this.formatArchiveTimestamp(createdAt);
+        const cleanHint = this._slugifyHint(hint);
+        return `${ts.timeLabel}_${cat.slug}${cleanHint ? '_' + cleanHint : ''}`;
+    },
+
+    getRawAiArchive(memberId) {
+        if (!memberId) return [];
+        try {
+            const stored = localStorage.getItem(`family_ai_archive_m_${memberId}`);
+            return stored ? JSON.parse(stored) : [];
+        } catch (e) {
+            return [];
+        }
+    },
+
+    saveAiArchiveItem(memberId, itemData) {
+        if (!memberId || !itemData || !itemData.content) return null;
+        const list = this.getRawAiArchive(memberId);
+        const ts = this.formatArchiveTimestamp(itemData.createdAt || new Date());
+        const category = this.AI_ARCHIVE_CATEGORIES[itemData.category] ? itemData.category : 'assessment';
+        const id = itemData.id || ('air_' + this.generateId());
+        const entry = {
+            id,
+            memberId,
+            category,
+            createdAt: ts.iso,
+            timeLabel: ts.timeLabel,
+            displayTime: ts.displayTime,
+            fileName: itemData.fileName || this.buildArchiveFileName(category, ts.iso, itemData.title || itemData.searchQuery || ''),
+            title: itemData.title || (this.AI_ARCHIVE_CATEGORIES[category]?.shortLabel || 'Đánh giá AI'),
+            subtitle: itemData.subtitle || '',
+            recordId: itemData.recordId || null,
+            searchQuery: itemData.searchQuery || null,
+            trendReportId: itemData.trendReportId || null,
+            provider: itemData.provider || '',
+            content: itemData.content
+        };
+        const idx = list.findIndex(x => x.id === id || (entry.trendReportId && x.trendReportId === entry.trendReportId));
+        if (idx !== -1) list[idx] = { ...list[idx], ...entry };
+        else list.push(entry);
+        list.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+        localStorage.setItem(`family_ai_archive_m_${memberId}`, JSON.stringify(list));
+        this.isDataChanged = true;
+        return entry;
+    },
+
+    deleteAiArchiveItem(memberId, itemId) {
+        if (!memberId || !itemId) return;
+        if (String(itemId).startsWith('legacy_tr_')) {
+            this.deleteTrendReport(memberId, String(itemId).slice('legacy_tr_'.length));
+            return;
+        }
+        const list = this.getRawAiArchive(memberId);
+        const target = list.find(x => x.id === itemId);
+        if (target && target.trendReportId) {
+            this.deleteTrendReport(memberId, target.trendReportId);
+        }
+        const next = list.filter(x => x.id !== itemId);
+        localStorage.setItem(`family_ai_archive_m_${memberId}`, JSON.stringify(next));
+        this.isDataChanged = true;
+    },
+
+    /**
+     * Lấy toàn bộ các bản đánh giá AI trong thư mục của 1 thành viên (gộp cả các bản Đánh giá xu hướng cũ & Báo cáo quét AI có sẵn),
+     * sắp xếp theo thứ tự thời gian ('desc' = mới nhất trước, 'asc' = cũ nhất trước).
+     */
+    getAiArchiveByMember(memberId, sortOrder = 'desc') {
+        if (!memberId) return [];
+        const raw = this.getRawAiArchive(memberId);
+        const linkedTrendIds = new Set(raw.map(x => x.trendReportId).filter(Boolean));
+        const linkedOcrRecIds = new Set(raw.filter(x => x.category === 'ocr_report' && !x.isMedAnalysis).map(x => x.recordId).filter(Boolean));
+        const linkedMedRecIds = new Set(raw.filter(x => x.category === 'ocr_report' && x.isMedAnalysis).map(x => x.recordId).filter(Boolean));
+        const combined = [...raw];
+
+        // Đồng bộ hiển thị các bản Đánh giá xu hướng đã lưu trước đây
+        this.getTrendReports(memberId).forEach(tr => {
+            if (!tr || !tr.content || linkedTrendIds.has(tr.id)) return;
+            const ts = this.formatArchiveTimestamp(tr.date);
+            combined.push({
+                id: 'legacy_tr_' + tr.id,
+                memberId,
+                category: 'trend',
+                createdAt: ts.iso,
+                timeLabel: ts.timeLabel,
+                displayTime: ts.displayTime,
+                fileName: this.buildArchiveFileName('trend', ts.iso, ''),
+                title: tr.title || 'Đánh giá xu hướng sức khỏe',
+                subtitle: (tr.comparedRecordsSummary || '').replace(/<br\s*\/?>/gi, ' · ').slice(0, 120),
+                recordId: null,
+                trendReportId: tr.id,
+                provider: '',
+                content: tr.content
+            });
+        });
+
+        // Đồng bộ hiển thị Báo cáo quét AI & Phân tích đơn thuốc có sẵn trong hồ sơ cũ (chỉ đọc, không xóa mất dữ liệu gốc của hồ sơ)
+        this.getRecords(memberId).forEach(rec => {
+            if (!rec) return;
+            const recDateIso = rec.date ? `${rec.date}T08:00:00` : new Date().toISOString();
+            if (rec.comprehensiveReport && !linkedOcrRecIds.has(rec.id)) {
+                const ts = this.formatArchiveTimestamp(recDateIso);
+                combined.push({
+                    id: 'rec_ocr_' + rec.id,
+                    memberId,
+                    category: 'ocr_report',
+                    createdAt: ts.iso,
+                    timeLabel: ts.timeLabel,
+                    displayTime: ts.displayTime,
+                    fileName: this.buildArchiveFileName('ocr_report', ts.iso, rec.hospital || rec.disease || ''),
+                    title: `Báo cáo quét AI — ${rec.hospital || 'Hồ sơ khám'}`,
+                    subtitle: [rec.date ? `Ngày khám: ${rec.date}` : '', rec.disease || ''].filter(Boolean).join(' · '),
+                    recordId: rec.id,
+                    readOnlyRecordField: true,
+                    provider: '',
+                    content: rec.comprehensiveReport
+                });
+            }
+            if (rec.medicationAnalysis && !linkedMedRecIds.has(rec.id)) {
+                const ts = this.formatArchiveTimestamp(recDateIso);
+                combined.push({
+                    id: 'rec_med_' + rec.id,
+                    memberId,
+                    category: 'ocr_report',
+                    isMedAnalysis: true,
+                    createdAt: ts.iso,
+                    timeLabel: ts.timeLabel,
+                    displayTime: ts.displayTime,
+                    fileName: this.buildArchiveFileName('ocr_report', ts.iso, 'Phan-tich-thuoc'),
+                    title: `Phân tích đơn thuốc — ${rec.hospital || 'Hồ sơ khám'}`,
+                    subtitle: [rec.date ? `Ngày khám: ${rec.date}` : '', rec.disease || ''].filter(Boolean).join(' · '),
+                    recordId: rec.id,
+                    readOnlyRecordField: true,
+                    provider: '',
+                    content: rec.medicationAnalysis
+                });
+            }
+        });
+
+        combined.sort((a, b) => {
+            const diff = new Date(b.createdAt) - new Date(a.createdAt);
+            return sortOrder === 'asc' ? -diff : diff;
+        });
+        return combined;
+    },
+
+    /** Tìm các bản đánh giá đã lưu của một hồ sơ theo loại ('assessment' hoặc 'search'), mới nhất lên đầu. */
+    getAiArchivesForRecord(memberId, recordId, category, searchQuery = '') {
+        const all = this.getRawAiArchive(memberId).filter(x => x.category === category);
+        const qNorm = String(searchQuery || '').trim().toLowerCase();
+        return all.filter(x => {
+            if (recordId && x.recordId === recordId) return true;
+            if (category === 'search' && qNorm && String(x.searchQuery || '').trim().toLowerCase() === qNorm) return true;
+            return false;
+        }).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
     },
 
     // ---- REMINDERS ----

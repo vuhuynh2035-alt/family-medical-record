@@ -537,6 +537,9 @@
                                 <option value="zh">🇨🇳 中文</option>
                             </select>
                         </div>
+                        <button id="btn-open-ai-archive-home" type="button" class="secondary-btn neumorphic-btn" style="display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--primary-blue);" data-help-title="Kho thư mục Đánh giá AI" data-help-desc="Mở thư mục lưu trữ các bản Phân tích AI, Tra cứu chuyên sâu và Đánh giá xu hướng của từng thành viên, sắp xếp theo loại và thời gian">
+                            <span class="material-symbols-rounded" style="color: #d97706;">folder_special</span> <span class="btn-text" data-i18n="btn_ai_archive">Kho đánh giá AI</span>
+                        </button>
                         <button id="btn-add-member" class="primary-btn neumorphic-btn" data-help-title="Thêm thành viên" data-help-desc="Tạo hồ sơ mới cho người thân trong gia đình">
                             <span class="material-symbols-rounded">person_add</span> <span class="btn-text" data-i18n="btn_add_member">Thêm thành viên</span>
                         </button>
@@ -568,6 +571,7 @@
                 <div class="tabs-container neumorphic-panel">
                     <button class="tab-btn active" data-target="tab-reminders" data-i18n="tab_reminders" data-help-title="Lịch hẹn" data-help-desc="Đặt lời nhắc đi tái khám hoặc tiêm chủng">Lịch hẹn</button>
                     <button class="tab-btn" data-target="tab-history" data-i18n="tab_records" data-help-title="Hồ sơ" data-help-desc="Xem danh sách các lần đi khám bệnh">Hồ sơ</button>
+                    <button class="tab-btn" data-target="tab-ai-archive" data-i18n="tab_ai_archive" data-help-title="Kho đánh giá AI" data-help-desc="Thư mục lưu trữ các bài Phân tích AI, Tra cứu chuyên sâu và Đánh giá xu hướng của thành viên này">Kho AI</button>
                     <button class="tab-btn" data-target="tab-profile" data-i18n="tab_info" data-help-title="Thông tin" data-help-desc="Xem thông tin cá nhân và sức khỏe chung">Thông tin</button>
                     <button class="tab-btn" data-target="tab-stats" data-i18n="tab_stats" data-help-title="Thống kê" data-help-desc="Xem biểu đồ số lần đi khám trong năm">Thống kê</button>
                 </div>
@@ -617,6 +621,36 @@
                         <div id="member-reminders-list">
                             <!-- Member specific reminders rendered here -->
                         </div>
+                    </div>
+
+                    <!-- AI Archive Tab (Thư mục lưu trữ đánh giá AI của thành viên này) -->
+                    <div id="tab-ai-archive" class="tab-pane">
+                        <div class="history-controls neumorphic-panel" style="flex-direction: column; gap: 10px;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; flex-wrap: wrap; gap: 8px;">
+                                <div style="display: flex; align-items: center; gap: 8px; font-weight: 700; color: var(--primary-blue); font-size: 15px;">
+                                    <span class="material-symbols-rounded" style="color: #d97706;">folder_special</span>
+                                    <span id="member-ai-archive-folder-title">Thư mục đánh giá AI</span>
+                                </div>
+                                <button type="button" id="btn-open-all-ai-archive-from-tab" class="secondary-btn neumorphic-btn" style="font-size: 12px; padding: 6px 12px;">
+                                    <span class="material-symbols-rounded" style="font-size: 16px; vertical-align: middle;">folder_shared</span> Xem tất cả thành viên
+                                </button>
+                            </div>
+                            <div class="search-filters" style="width: 100%;">
+                                <input type="text" id="member-ai-archive-search" placeholder="Tìm theo ngày giờ, tên tệp, bệnh viện, chẩn đoán, nội dung..." class="neumorphic-input">
+                                <select id="member-ai-archive-category" class="neumorphic-input">
+                                    <option value="all">Tất cả loại đánh giá</option>
+                                    <option value="assessment">🩺 Phân tích AI hồ sơ</option>
+                                    <option value="search">🔎 Tra cứu chuyên sâu</option>
+                                    <option value="trend">📈 Đánh giá xu hướng</option>
+                                    <option value="ocr_report">📋 Báo cáo quét & Thuốc</option>
+                                </select>
+                                <select id="member-ai-archive-sort" class="neumorphic-input">
+                                    <option value="desc">Mới nhất trước</option>
+                                    <option value="asc">Cũ nhất trước</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div id="member-ai-archive-tree" style="display: flex; flex-direction: column; gap: 12px;"></div>
                     </div>
 
                     <!-- Stats Tab -->
@@ -1439,6 +1473,27 @@
                 <button class="icon-btn close-modal"><span class="material-symbols-rounded">reply</span></button>
             </div>
             <div class="modal-body" style="padding: 0; margin-bottom: 10px;">
+                <div id="ai-assessment-archive-bar" class="hidden" style="margin-bottom: 12px; padding: 10px 12px; border-radius: 10px; background: rgba(37, 99, 235, 0.06); border: 1px solid rgba(37, 99, 235, 0.22); display: flex; flex-direction: column; gap: 8px; font-size: 12.5px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <div style="display: flex; align-items: center; gap: 6px; color: #1e40af; font-weight: 600; word-break: break-all;">
+                            <span class="material-symbols-rounded" style="font-size: 18px; color: #d97706;">folder_managed</span>
+                            <span id="ai-assessment-archive-path">Đã lưu trong thư mục AI</span>
+                        </div>
+                        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                            <button type="button" id="btn-rerun-ai-assessment" class="secondary-btn neumorphic-btn hidden" style="padding: 4px 10px; font-size: 12px; font-weight: 600; color: var(--primary-blue); border: 1px solid rgba(37,99,235,0.35); display: inline-flex; align-items: center; gap: 4px;">
+                                <span class="material-symbols-rounded" style="font-size: 15px;">refresh</span>
+                                <span id="btn-rerun-ai-label">Cho AI đánh giá lại</span>
+                            </button>
+                            <button type="button" id="btn-jump-ai-archive" class="secondary-btn neumorphic-btn" style="padding: 4px 10px; font-size: 12px; color: #b45309; border: 1px solid rgba(217,119,6,0.35); display: inline-flex; align-items: center; gap: 4px;">
+                                <span class="material-symbols-rounded" style="font-size: 15px;">folder_open</span> Mở thư mục lưu trữ
+                            </button>
+                        </div>
+                    </div>
+                    <div id="ai-assessment-version-row" class="hidden" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <label for="ai-assessment-version-select" style="color: var(--text-muted); font-weight: 600;">Các bản lưu theo thời gian:</label>
+                        <select id="ai-assessment-version-select" class="neumorphic-input" style="flex: 1; min-width: 180px; padding: 4px 8px; font-size: 12px;"></select>
+                    </div>
+                </div>
                 <div id="ai-assessment-loading" class="ai-loading hidden">
                     <span class="loading-spinner"></span> AI đang tổng hợp và phân tích hồ sơ...
                 </div>
@@ -1456,6 +1511,42 @@
                         <button type="button" class="secondary-btn neumorphic-btn btn-scroll-modal-top" title="Về đầu trang" style="font-size: 12.5px; padding: 7px 18px; font-weight: 500;">Đầu trang</button>
                     </div>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Kho Thư mục Lưu trữ Đánh giá AI (Theo từng người -> từng loại -> thứ tự thời gian) -->
+    <div id="modal-ai-archive" class="modal-overlay hidden" role="dialog" aria-modal="true" style="z-index: 9500;">
+        <div class="modal-content neumorphic-modal" style="max-width: 820px; width: 95vw;">
+            <div class="modal-header">
+                <h3 style="margin: 0; display: flex; align-items: center; gap: 8px;">
+                    <span class="material-symbols-rounded" style="color: #d97706;">folder_special</span>
+                    <span>Kho thư mục Đánh giá AI</span>
+                </h3>
+                <button class="icon-btn close-modal"><span class="material-symbols-rounded">close</span></button>
+            </div>
+            <div class="modal-body" style="padding: 10px 4px;">
+                <p style="font-size: 13px; color: var(--text-muted); margin: 0 0 12px 0; line-height: 1.5;">
+                    Toàn bộ các bản <b>Phân tích AI</b>, <b>Tra cứu chuyên sâu</b>, <b>Đánh giá xu hướng</b> và <b>Báo cáo quét AI</b> được lưu riêng vào thư mục của từng người, chia theo từng loại và đặt tên theo thời gian để bạn dễ dàng tra tìm hoặc nghe đọc lại.
+                </p>
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin-bottom: 14px;">
+                    <input type="text" id="ai-archive-modal-search" class="neumorphic-input" placeholder="🔎 Tìm tên tệp, ngày giờ, bệnh, nội dung..." style="grid-column: 1 / -1;">
+                    <select id="ai-archive-modal-member" class="neumorphic-input">
+                        <option value="all">📁 Tất cả thành viên</option>
+                    </select>
+                    <select id="ai-archive-modal-category" class="neumorphic-input">
+                        <option value="all">📂 Tất cả loại đánh giá</option>
+                        <option value="assessment">🩺 Phân tích AI hồ sơ</option>
+                        <option value="search">🔎 Tra cứu chuyên sâu</option>
+                        <option value="trend">📈 Đánh giá xu hướng</option>
+                        <option value="ocr_report">📋 Báo cáo quét & Thuốc</option>
+                    </select>
+                    <select id="ai-archive-modal-sort" class="neumorphic-input">
+                        <option value="desc">🕒 Mới nhất trước</option>
+                        <option value="asc">🕒 Cũ nhất trước</option>
+                    </select>
+                </div>
+                <div id="ai-archive-modal-tree" style="display: flex; flex-direction: column; gap: 12px; max-height: 62vh; overflow-y: auto; padding-right: 4px;"></div>
             </div>
         </div>
     </div>
