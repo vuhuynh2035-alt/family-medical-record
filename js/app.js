@@ -656,7 +656,7 @@ const OnboardingWizard = {
 
 const CURRENT_APP_VERSION = 'v2.9.120';
 const APP_CHANGELOG = {
-    'latest': '• Tăng tốc Quét AI & tạo Báo cáo đánh giá (Bước 2), tự động chuyển sang chế độ tổng hợp nhanh khi đường truyền gửi ảnh bị gián đoạn.\n• Tối ưu tiết kiệm API Key & hạn mức miễn phí: tự động xoay vòng đều tải giữa nhiều key miễn phí, tự nghỉ ngắn rồi thử lại khi chạm giới hạn tần suất (RPM), gợi ý chuyển nhanh sang mô hình miễn phí khác còn hạn mức và bỏ qua gọi AI thừa khi lưu hồ sơ không có đơn thuốc.\n• Đọc đơn thuốc tạo lịch nhắc dùng chung AI đọc hồ sơ (miễn phí), không gọi sang tác vụ tra cứu trả phí.\n• Tăng tốc khởi động ứng dụng và dọn dẹp mã nguồn.',
+    'latest': '• Chống lỗi Google 503 High Demand & tự nối tiếp sang API trả phí: tự thử lại nhiều nhịp, tự chuyển sang nhánh Flash dự phòng miễn phí, và nếu cả nhánh miễn phí quá tải sẽ chuyển sang Key trả phí ưu tiên để không bị dừng giữa chừng.\n• Tự động cập nhật Báo cáo đánh giá khi tải thêm ảnh lần 2: nhớ kết quả các đợt 4 ảnh đã đọc (không tốn lại hạn mức), chỉ đọc phần ảnh mới thêm và bắt buộc tổng hợp lại Báo cáo đánh giá mới đầy đủ trên toàn bộ số ảnh.\n• Tối ưu xoay vòng nhiều API Key miễn phí, bỏ qua gọi AI thừa khi lưu hồ sơ không có đơn thuốc và nâng giới hạn gộp chỉ số xét nghiệm lên 120 chỉ số cho hồ sơ nhiều trang.',
     'v2.9.107': '• Sửa lỗi ứng dụng tự tải lại liên tục khi mở (Service Worker chiếm quyền điều khiển rồi bắt trình duyệt reload).\n• Tải mã nguồn từ mạng trước, chỉ dùng bản nhớ tạm khi mất mạng — tránh kẹt một bản JavaScript cũ làm trang không chạy.\n• Thanh báo có bản cập nhật không còn che nút Lưu ở các hộp thoại.',
     'v2.9.105': '• Phục hồi giao diện chuẩn (v2.9.91): Màn hình nhỏ (điện thoại thông thường) hiển thị 1 cột rộng rãi, dễ nhìn; Màn hình lớn (máy tính bảng, PC, điện thoại màn hình gập mở rộng) tự động hiển thị 2 cột cân đối, đẹp mắt.\n• Phục hồi thanh Header với các nút Chuông, Trợ giúp, Cài đặt và Tắt app trên cùng 1 hàng gọn gàng, không bị tràn hay mất nút.',
     'v2.9.104': '• Khắc phục hoàn toàn sự cố nút "Đã nắm rõ" trong Thông báo hệ thống: Khi bấm "Đã nắm rõ", thông báo sẽ biến mất ngay lập tức và tự động thu gọn vào mục đã đọc, không còn hiển thị lặp lại.\n• Tối ưu hóa huy hiệu (badge) thông báo và đồng bộ trạng thái đọc trên mọi thiết bị.',
@@ -2563,8 +2563,12 @@ function setupEventListeners() {
     const OCR_BATCH_SIZE = 4; // Tối đa 4 ảnh mỗi đợt gọi AI để không quá tải và cho phép chạy tiếp nếu lỗi giữa chừng
     const activeAiScan = { id: 0, controller: null, running: false, interval: null, hideTimer: null };
     let ocrBatchCheckpoint = null; // { signature, totalImages, totalBatches, batchesDone: { [idx]: data }, batchesTruncated: { [idx]: bool }, mergedData, reportDone, reportMarkdown, reportTruncated }
+    // Bộ nhớ đệm kết quả Bước 1 theo chữ ký từng đợt ảnh trong phiên mở modal hiện tại:
+    // khi người dùng quét 4 ảnh trước rồi tải thêm 5 ảnh nữa bấm quét lần 2, 4 ảnh đầu được giữ nguyên không phải gọi AI đọc lại, và Báo cáo Bước 2 sẽ tự viết lại trên đủ 9 ảnh!
+    const ocrBatchCacheBySig = new Map();
+    let lastCompletedScanSignature = '';
     let recordAiScanStatus = {
-        state: 'idle', // 'idle' | 'running' | 'complete' | 'partial' | 'truncated' | 'error' | 'cancelled'
+        state: 'idle', // 'idle' | 'running' | 'complete' | 'partial' | 'truncated' | 'outdated' | 'error' | 'cancelled'
         autofillOk: false,
         reportOk: false,
         autofillTruncated: false,
@@ -2575,6 +2579,30 @@ function setupEventListeners() {
         totalBatches: 0,
         imagesDoneCount: 0,
         totalImages: 0
+    };
+
+    const getCheckedOcrImages = () => Array.from(document.querySelectorAll('#ocr-preview-container > div')).filter(div => {
+        const cb = div.querySelector('.ai-select-checkbox');
+        return !cb || cb.checked;
+    }).map(div => {
+        const img = div.querySelector('img');
+        return img ? (img.dataset.pdfData || img.src) : null;
+    }).filter(src => src);
+
+    // Khi người dùng thêm/xóa/bỏ chọn ảnh sau khi đã quét xong -> báo rõ rằng cần bấm "Xử lý thông tin" lại để cập nhật Báo cáo đánh giá mới đầy đủ
+    window.notifyOcrImagesModified = () => {
+        if (activeAiScan.running || !lastCompletedScanSignature) return;
+        const currentImgs = getCheckedOcrImages();
+        const curSig = computeImagesSignature(currentImgs);
+        if (curSig && curSig !== lastCompletedScanSignature) {
+            recordAiScanStatus.state = 'outdated';
+            recordAiScanStatus.totalImages = currentImgs.length;
+            renderOcrStatusBanner();
+        } else if (curSig && curSig === lastCompletedScanSignature && ocrBatchCheckpoint && ocrBatchCheckpoint.signature === curSig && ocrBatchCheckpoint.reportDone) {
+            const anyTrunc = recordAiScanStatus.autofillTruncated || recordAiScanStatus.reportTruncated;
+            recordAiScanStatus.state = anyTrunc ? 'truncated' : 'complete';
+            renderOcrStatusBanner();
+        }
     };
 
     const computeImagesSignature = (imgs) => imgs.map(s => {
@@ -2623,9 +2651,11 @@ function setupEventListeners() {
                 d.dynamicFields.forEach(f => {
                     if (!f || !f.key) return;
                     const kNorm = String(f.key).trim().toLowerCase();
-                    if (!kNorm || seenFieldKeys.has(kNorm)) return;
-                    seenFieldKeys.add(kNorm);
-                    if (merged.dynamicFields.length < 40) merged.dynamicFields.push(f);
+                    const vNorm = String(f.value || '').trim().toLowerCase();
+                    const dedupKey = `${kNorm}|${vNorm}`;
+                    if (!kNorm || seenFieldKeys.has(dedupKey)) return;
+                    seenFieldKeys.add(dedupKey);
+                    if (merged.dynamicFields.length < 120) merged.dynamicFields.push(f);
                 });
             }
         });
@@ -2724,6 +2754,18 @@ function setupEventListeners() {
                     ${restartBtnHtml}
                 </div>
             `;
+        } else if (st.state === 'outdated') {
+            banner.style.background = 'rgba(245, 158, 11, 0.14)';
+            banner.style.border = '1px solid rgba(245, 158, 11, 0.55)';
+            banner.style.color = '#92400e';
+            banner.innerHTML = `
+                <div style="font-weight: 700; margin-bottom: 4px;">⚠️ Danh sách ảnh đã thay đổi (hiện chọn ${st.totalImages} ảnh)</div>
+                <div style="font-size: 12.5px;">Thông tin form & Báo cáo đánh giá hiện tại mới chỉ dựa trên lần quét trước. Hãy bấm <b>«✨ Xử lý thông tin»</b> (hoặc nút bên dưới) để AI đọc bổ sung ảnh mới và <b>tự động đánh giá lại Báo cáo tổng hợp</b> đầy đủ!</div>
+                <div style="margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap;">
+                    <button type="button" id="btn-retry-ai-scan" class="secondary-btn neumorphic-btn" style="padding: 5px 12px; font-size: 12px; font-weight: 600; color: #b45309; border: 1px solid rgba(180,83,9,0.35);">↻ Cập nhật phân tích & Báo cáo theo ${st.totalImages} ảnh</button>
+                    <button type="button" id="btn-restart-ai-scan" class="secondary-btn neumorphic-btn" style="padding: 5px 10px; font-size: 12px; color: var(--text-muted); border: 1px solid rgba(0,0,0,0.12);">Quét lại tất cả từ đầu</button>
+                </div>
+            `;
         } else if (st.state === 'cancelled') {
             banner.style.background = 'rgba(100, 116, 139, 0.1)';
             banner.style.border = '1px solid rgba(100, 116, 139, 0.35)';
@@ -2742,6 +2784,8 @@ function setupEventListeners() {
         });
         banner.querySelector('#btn-restart-ai-scan')?.addEventListener('click', () => {
             ocrBatchCheckpoint = null;
+            ocrBatchCacheBySig.clear();
+            lastCompletedScanSignature = '';
             document.getElementById('btn-scan-analyze')?.click();
         });
     };
@@ -2784,6 +2828,8 @@ function setupEventListeners() {
     window.resetRecordAiScanState = () => {
         window.cancelActiveAiScan(true);
         ocrBatchCheckpoint = null;
+        ocrBatchCacheBySig.clear();
+        lastCompletedScanSignature = '';
         recordAiScanStatus = {
             state: 'idle',
             autofillOk: false,
@@ -2802,6 +2848,11 @@ function setupEventListeners() {
 
     window.confirmIncompleteAiBeforeSave = async () => {
         const st = recordAiScanStatus;
+        if (st.state === 'outdated') {
+            return await window.showConfirm(
+                'Bạn vừa thêm/thay đổi danh sách ảnh nhưng CHƯA bấm "✨ Xử lý thông tin" lại, nên Báo cáo đánh giá AI hiện tại chưa bao gồm các ảnh mới.\n\nBạn vẫn muốn lưu hồ sơ ngay mà không cập nhật lại Báo cáo chứ?'
+            );
+        }
         if (st.state !== 'partial' && st.state !== 'truncated') return true;
         const missing = [];
         if (!st.autofillOk) {
@@ -2834,13 +2885,7 @@ function setupEventListeners() {
     //   - Tự động hủy sạch request nếu người dùng bấm Hủy hoặc Quay lại đóng modal.
     document.getElementById('btn-scan-analyze').addEventListener('click', async (e) => {
         e.preventDefault();
-        const checkedImgs = Array.from(document.querySelectorAll('#ocr-preview-container > div')).filter(div => {
-            const cb = div.querySelector('.ai-select-checkbox');
-            return !cb || cb.checked;
-        }).map(div => {
-            const img = div.querySelector('img');
-            return img ? (img.dataset.pdfData || img.src) : null;
-        }).filter(src => src);
+        const checkedImgs = getCheckedOcrImages();
 
         if (checkedImgs.length === 0) {
             alert("Vui lòng chọn ít nhất một ảnh để phân tích!");
@@ -2862,15 +2907,27 @@ function setupEventListeners() {
             batches.push(base64Images.slice(i, i + OCR_BATCH_SIZE));
         }
 
-        // Tái sử dụng checkpoint nếu cùng danh sách ảnh đang chọn (tiếp tục phần chưa xong!)
+        // Tái sử dụng checkpoint nếu cùng danh sách ảnh đang chọn; nếu người dùng thêm ảnh mới vào sau,
+        // tự động khôi phục các đợt 4 ảnh đầu đã đọc xong từ ocrBatchCacheBySig và bắt buộc tạo lại Báo cáo mới cho toàn bộ ảnh!
         if (!ocrBatchCheckpoint || ocrBatchCheckpoint.signature !== signature || ocrBatchCheckpoint.totalBatches !== batches.length) {
+            const restoredDone = {};
+            const restoredTrunc = {};
+            batches.forEach((bImgs, idx) => {
+                const bSig = computeImagesSignature(bImgs);
+                const cached = ocrBatchCacheBySig.get(bSig);
+                if (cached) {
+                    restoredDone[idx] = cached.data;
+                    restoredTrunc[idx] = !!cached.truncated;
+                }
+            });
+            const orderedRestored = Object.keys(restoredDone).map(Number).sort((a, b) => a - b).map(i => restoredDone[i]);
             ocrBatchCheckpoint = {
                 signature,
                 totalImages: base64Images.length,
                 totalBatches: batches.length,
-                batchesDone: {},
-                batchesTruncated: {},
-                mergedData: null,
+                batchesDone: restoredDone,
+                batchesTruncated: restoredTrunc,
+                mergedData: orderedRestored.length ? (batches.length === 1 ? orderedRestored[0] : mergeExtractedRecordData(orderedRestored)) : null,
                 preferTextReport: false,
                 reportDone: false,
                 reportMarkdown: '',
@@ -2878,6 +2935,13 @@ function setupEventListeners() {
             };
         }
         const cp = ocrBatchCheckpoint;
+
+        // Nếu bộ ảnh mới chưa có Báo cáo hoàn chỉnh -> xóa ngay Báo cáo cũ (của ít ảnh trước đó) để tránh lưu nhầm báo cáo thiếu!
+        if (!cp.reportDone) {
+            const repInput = document.getElementById('record-comprehensive-report-data');
+            if (repInput) repInput.value = '';
+            document.getElementById('btn-view-ai-report')?.classList.add('hidden');
+        }
 
         const btn = document.getElementById('btn-scan-analyze');
         const loading = document.getElementById('ocr-loading');
@@ -3041,6 +3105,7 @@ function setupEventListeners() {
                 if (isStale()) return;
                 cp.batchesDone[bIdx] = batchData;
                 cp.batchesTruncated[bIdx] = !!batchMeta.truncated;
+                ocrBatchCacheBySig.set(computeImagesSignature(batchImgs), { data: batchData, truncated: !!batchMeta.truncated });
 
                 // Gộp ngay các đợt đã hoàn thành và cập nhật form trực tiếp
                 const orderedDone = Object.keys(cp.batchesDone).map(Number).sort((a, b) => a - b).map(i => cp.batchesDone[i]);
@@ -3059,7 +3124,7 @@ function setupEventListeners() {
                 recordAiScanStatus.autofillError = batches.length > 1
                     ? `Đợt ${bIdx + 1}/${batches.length} lỗi: ${autofillErrorMsg}`
                     : autofillErrorMsg;
-                autofillFatal = !!(err && (err.isQuota || err.isPaused || err.isCap || err.isKeyOff || err.isDeclined || err.isTimeout || err.isNetwork));
+                autofillFatal = !!(err && (err.isQuota || err.isPaused || err.isCap || err.isKeyOff || err.isDeclined || err.isTimeout || err.isNetwork || err.isOverload));
                 break; // Dừng tại đợt lỗi, giữ nguyên toàn bộ đợt đã xong trong checkpoint để người dùng bấm "Tiếp tục"
             }
         }
@@ -3071,9 +3136,10 @@ function setupEventListeners() {
         autofillOk = (recordAiScanStatus.batchesDoneCount === batches.length);
         recordAiScanStatus.autofillOk = autofillOk;
         recordAiScanStatus.autofillTruncated = Object.values(cp.batchesTruncated).some(Boolean);
+        if (autofillOk && cp.mergedData) fillFormFromExtractedData(cp.mergedData);
 
-        // Nếu nhiều đợt mà Bước 1 chưa xong hết -> dừng trước Bước 2 để người dùng bấm "Tiếp tục" đọc nốt các đợt còn lại
-        const shouldRunStep2 = !autofillFatal && (batches.length === 1 || autofillOk);
+        // Chỉ tạo Báo cáo Bước 2 khi Bước 1 đã đọc xong ĐẦY ĐỦ 100% số ảnh được chọn (không bao giờ viết báo cáo từ dữ liệu thiếu!)
+        const shouldRunStep2 = autofillOk;
 
         // --- BƯỚC 2: Tạo báo cáo đánh giá tổng hợp ---
         const reportMeta = {};
@@ -3105,7 +3171,7 @@ function setupEventListeners() {
                         });
                     } catch (imgErr) {
                         if ((imgErr && imgErr.isCancelled) || isStale()) throw imgErr;
-                        const canFallbackToText = !!(imgErr && (imgErr.isNetwork || imgErr.isTimeout) && autofillOk && cp.mergedData);
+                        const canFallbackToText = !!(imgErr && (imgErr.isNetwork || imgErr.isTimeout || imgErr.isOverload) && autofillOk && cp.mergedData);
                         if (!canFallbackToText) throw imgErr;
                         console.warn('Bước 2 gửi lại ảnh bị gián đoạn/timeout — tự động chuyển sang tạo báo cáo từ dữ liệu Bước 1:', imgErr.message);
                         cp.preferTextReport = true;
@@ -3150,6 +3216,7 @@ function setupEventListeners() {
         const anyTruncated = recordAiScanStatus.autofillTruncated || recordAiScanStatus.reportTruncated;
 
         if (autofillOk && reportOk && !anyTruncated) {
+            lastCompletedScanSignature = signature;
             recordAiScanStatus.state = 'complete';
             loadingBar.style.width = '100%';
             loadingPercent.innerText = '100%';
@@ -3160,6 +3227,7 @@ function setupEventListeners() {
             openReportViewer(reportMarkdown, false);
             activeAiScan.hideTimer = setTimeout(() => { loading.classList.add('hidden'); }, 1500);
         } else if (autofillOk && reportOk && anyTruncated) {
+            lastCompletedScanSignature = signature;
             recordAiScanStatus.state = 'truncated';
             loading.classList.add('hidden');
             renderOcrStatusBanner();
@@ -3983,8 +4051,12 @@ function addImageToPreview(src, id = null) {
     checkbox.style.zIndex = '10';
     checkbox.style.accentColor = 'var(--primary-blue)';
     checkbox.title = 'Chọn ảnh này để AI phân tích';
+    checkbox.addEventListener('change', () => {
+        if (typeof window.notifyOcrImagesModified === 'function') window.notifyOcrImagesModified();
+    });
     
     const delBtn = document.createElement('button');
+    delBtn.type = 'button';
     delBtn.innerHTML = '<span class="material-symbols-rounded" style="font-size: 14px;">close</span>';
     delBtn.className = 'icon-btn';
     delBtn.style.position = 'absolute';
@@ -3999,12 +4071,8 @@ function addImageToPreview(src, id = null) {
     delBtn.style.alignItems = 'center';
     delBtn.style.justifyContent = 'center';
     delBtn.style.border = '2px solid white';
-    delBtn.style.opacity = '0'; // Ẩn mặc định
+    delBtn.style.opacity = '0.9'; // Hiển thị rõ cả trên màn hình cảm ứng điện thoại
     delBtn.style.transition = 'opacity 0.2s';
-    
-    // Hiển thị nút X khi di chuột vào ảnh
-    wrapper.onmouseenter = () => delBtn.style.opacity = '1';
-    wrapper.onmouseleave = () => delBtn.style.opacity = '0';
     
     delBtn.onclick = (e) => {
         e.preventDefault();
@@ -4015,6 +4083,7 @@ function addImageToPreview(src, id = null) {
             }
             container.style.display = 'none';
         }
+        if (typeof window.notifyOcrImagesModified === 'function') window.notifyOcrImagesModified();
     };
     
     wrapper.appendChild(img);
@@ -4022,6 +4091,7 @@ function addImageToPreview(src, id = null) {
     wrapper.appendChild(delBtn);
     container.appendChild(wrapper);
     container.style.display = 'flex';
+    if (typeof window.notifyOcrImagesModified === 'function') window.notifyOcrImagesModified();
     if (document.getElementById('btn-scan-analyze')) {
         document.getElementById('btn-scan-analyze').disabled = false;
     }

@@ -732,6 +732,8 @@ const AIConfig = {
             p1.style.cssText = 'font-size:14px;line-height:1.5;margin:10px 0 8px;';
             if (info.reason === 'quota') {
                 p1.textContent = `API MIỄN PHÍ của ${info.providerName} đã hết ${this.kindRule(info.provider, info.kind || 'day').label}. Hạn mức miễn phí sẽ phục hồi lúc ${this.formatReset(info.resetAt)}. Bạn có đồng ý dùng API TRẢ PHÍ của ${info.providerName} cho tới lúc đó không?`;
+            } else if (info.reason === 'overload') {
+                p1.textContent = `Máy chủ MIỄN PHÍ của ${info.providerName} hiện đang quá tải tạm thời (503 High Demand). Bạn có đồng ý chuyển sang dùng API TRẢ PHÍ (ưu tiên băng thông) để hoàn tất ngay không?`;
             } else if (info.reason === 'freeoff') {
                 p1.textContent = `API MIỄN PHÍ của ${info.providerName} đang TẮT. Tác vụ này sẽ dùng API TRẢ PHÍ. Bạn có đồng ý không?`;
             } else {

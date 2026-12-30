@@ -662,6 +662,144 @@ function check(name, condition) {
   check('Bộ nhớ đệm phiên (cache): tra cứu lặp lại cùng nội dung không tốn thêm lượt gọi API', quotaAndPerfOpt.sessionCacheSavesCalls);
   check('Avatar mặc định tách đúng 2 chữ cái đầu theo khoảng trắng (Nguyễn Văn An -> VA)', quotaAndPerfOpt.avatarInitialsFixed);
 
+  // Kiểm tra chống lỗi 503 High Demand (tự đổi nhánh Flash dự phòng miễn phí -> nếu vẫn 503 thì nối tiếp sang Key trả phí)
+  const overloadResilience = await page.evaluate(async () => {
+    const out = {};
+    const keep = localStorage.getItem('family_settings');
+    const realFetch = window.fetch;
+    try {
+      // a) 503 trên gemini-3.0-flash -> tự chuyển sang gemini-flash-latest trên cùng Key Free và thành công miễn phí
+      const hitModels = [];
+      window.fetch = async (url) => {
+        const m = decodeURIComponent(String(url)).match(/models\/([^:]+):/)?.[1] || '';
+        hitModels.push(m);
+        if (m === 'gemini-3.0-flash') {
+          return { ok: false, status: 503, json: async () => ({ error: { message: 'The model is overloaded (503 High Demand).' } }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: 'ok-alt-flash' }] } }] }) };
+      };
+      DataManager.saveSettings({
+        aiRegion: 'vn',
+        aiTasks: { ocr: 'auto', chat: 'auto', assessment: 'auto', search: 'auto', trend: 'auto' },
+        aiFreeState: {},
+        aiKeyList: { gemini: [{ id: 'f1', key: 'FREE-1', paid: false, off: false }] }
+      });
+      const r1 = await AIService.route('ocr', 'test 503 alt flash');
+      out.altFlashOn503 = r1 === 'ok-alt-flash' && hitModels.includes('gemini-3.0-flash') && hitModels.includes('gemini-flash-latest');
+
+      // b) Cả nhánh Free đều 503 nhưng đã có Key trả phí & đã đồng ý dùng trả phí -> tự nối tiếp sang Key trả phí hoàn tất
+      const hitKeys = [];
+      window.fetch = async (url, opt) => {
+        const k = opt.headers['x-goog-api-key'];
+        hitKeys.push(k);
+        if (k === 'FREE-1') {
+          return { ok: false, status: 503, json: async () => ({ error: { message: '503 High Demand on free pool' } }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: 'ok-paid-priority' }] } }] }) };
+      };
+      DataManager.saveSettings({
+        aiCaps: { gemini: 5 },
+        aiKeyList: {
+          gemini: [
+            { id: 'f1', key: 'FREE-1', paid: false, off: false },
+            { id: 'p1', key: 'PAID-1', paid: true, off: false }
+          ]
+        }
+      });
+      AIConfig.sessionApproved = true;
+      const r2 = await AIService.route('ocr', 'test 503 paid fallback');
+      out.paidFallbackOn503 = r2 === 'ok-paid-priority' && hitKeys.includes('FREE-1') && hitKeys[hitKeys.length - 1] === 'PAID-1';
+    } finally {
+      window.fetch = realFetch;
+      AIConfig.resetApprovals();
+      if (keep === null) localStorage.removeItem('family_settings');
+      else localStorage.setItem('family_settings', keep);
+    }
+    return out;
+  });
+  check('503 High Demand trên Gemini Flash: tự động thử lại rồi chuyển sang nhánh Flash dự phòng miễn phí để không bị dừng', overloadResilience.altFlashOn503);
+  check('Cả nhánh miễn phí đều nghẽn 503: tự động nối tiếp sang Key trả phí ưu tiên khi người dùng đã cho phép trả phí', overloadResilience.paidFallbackOn503);
+
+  // Kiểm tra quét 4 ảnh trước -> tải thêm 2 ảnh sau: cảnh báo danh sách ảnh đổi, giữ cache 4 ảnh đầu & tự viết lại Báo cáo mới cho đủ 6 ảnh
+  await page.evaluate(() => {
+    window._origExtractInc = AIService.extractDataFromImage;
+    window._origReportInc = AIService.generateComprehensiveReport;
+    window._origReportDataInc = AIService.generateComprehensiveReportFromData;
+    window._incStats = { extractCalls: 0, report4Calls: 0, reportDataPages: [] };
+    AIService.extractDataFromImage = async (imgs) => {
+      window._incStats.extractCalls += 1;
+      const n = window._incStats.extractCalls;
+      return {
+        date: '2026-12-30', hospital: 'BV Tâm Anh', type: 'Khám sức khỏe tổng quát',
+        disease: `Chẩn đoán đợt ${n} (${imgs.length} ảnh)`,
+        dynamicFields: [{ key: `ChiSo_${n}`, value: `${n * 10}`, isAbnormal: false }]
+      };
+    };
+    AIService.generateComprehensiveReport = async (imgs) => {
+      window._incStats.report4Calls += 1;
+      return `## Báo cáo lần 1 (${imgs.length} ảnh)`;
+    };
+    AIService.generateComprehensiveReportFromData = async (merged, totalPages) => {
+      window._incStats.reportDataPages.push(totalPages);
+      return `## Báo cáo cập nhật đủ ${totalPages} ảnh\n- ${merged.disease}`;
+    };
+  });
+  await page.click('#btn-add-record');
+  await page.evaluate((png) => {
+    for (let i = 1; i <= 4; i++) {
+      addImageToPreview('data:image/png;base64,' + png);
+      const imgs = document.querySelectorAll('#ocr-preview-container img');
+      imgs[imgs.length - 1].dataset.pdfData = 'data:image/png;base64,' + png + '#inc' + i;
+    }
+  }, tinyPngBase64);
+  await page.waitForTimeout(80);
+  await page.click('#btn-scan-analyze');
+  await page.waitForTimeout(250);
+  await page.click('#modal-ai-report-editor .close-modal');
+  await page.waitForTimeout(80);
+
+  // Tải thêm 2 ảnh mới (lên 6 ảnh)
+  const outdatedBannerShown = await page.evaluate((png) => {
+    for (let i = 5; i <= 6; i++) {
+      addImageToPreview('data:image/png;base64,' + png);
+      const imgs = document.querySelectorAll('#ocr-preview-container img');
+      imgs[imgs.length - 1].dataset.pdfData = 'data:image/png;base64,' + png + '#inc' + i;
+    }
+    const b = document.getElementById('ocr-status-banner');
+    return !!b && !b.classList.contains('hidden') && b.innerText.includes('Danh sách ảnh đã thay đổi') && b.innerText.includes('6 ảnh');
+  }, tinyPngBase64);
+  check('Sau khi quét 4 ảnh mà tải thêm 2 ảnh mới: hiện ngay cảnh báo cần cập nhật lại phân tích & Báo cáo theo 6 ảnh', outdatedBannerShown);
+
+  // Bấm cập nhật -> chỉ đọc thêm đúng 2 ảnh mới (tổng extractCalls = 2, không đọc lại 4 ảnh đầu!) và tạo lại Báo cáo đủ 6 ảnh
+  await page.click('#btn-retry-ai-scan');
+  await page.waitForTimeout(300);
+  const incUpdatedOk = await page.evaluate(() => {
+    const repVal = document.getElementById('record-comprehensive-report-data')?.value || '';
+    const disVal = document.getElementById('record-disease')?.value || '';
+    return window._incStats.extractCalls === 2
+      && window._incStats.reportDataPages.join(',') === '6'
+      && repVal.includes('Báo cáo cập nhật đủ 6 ảnh')
+      && repVal.includes('Chẩn đoán đợt 1')
+      && repVal.includes('Chẩn đoán đợt 2')
+      && disVal.includes('Chẩn đoán đợt 1')
+      && disVal.includes('Chẩn đoán đợt 2');
+  });
+  check('Tải thêm ảnh lần 2 rồi bấm Xử lý: giữ nguyên cache 4 ảnh đầu, chỉ đọc ảnh mới và tự động viết lại Báo cáo đánh giá đủ 6 ảnh', incUpdatedOk);
+
+  await page.click('#modal-ai-report-editor .close-modal');
+  await page.waitForTimeout(80);
+  await page.click('#modal-record .close-modal');
+  await page.waitForTimeout(80);
+  await page.evaluate(() => {
+    AIService.extractDataFromImage = window._origExtractInc;
+    AIService.generateComprehensiveReport = window._origReportInc;
+    AIService.generateComprehensiveReportFromData = window._origReportDataInc;
+    delete window._origExtractInc;
+    delete window._origReportInc;
+    delete window._origReportDataInc;
+    delete window._incStats;
+  });
+
   console.log('\n[Cuộn về đầu trang khi chuyển view / đổi tab / mở lại modal]');
   await page.evaluate(() => window.scrollTo(0, 300));
   await page.click('.tab-btn[data-target="tab-stats"]');

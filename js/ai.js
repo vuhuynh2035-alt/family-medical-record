@@ -209,6 +209,17 @@ const AIService = {
                 }
             });
         }
+        if (n.reason === 'short' && AIConfig.paidUsable(p)) {
+            actions.push({
+                label: 'Dùng API trả phí ngay (không cần chờ)',
+                run: () => {
+                    AIConfig.allowPaidUntilReset(p, curModel);
+                    if (typeof showToast === 'function') {
+                        showToast(`Đã cho phép dùng tạm API trả phí của ${prov.short} tới khi hết giới hạn phút. Bấm "Tiếp tục" để chạy ngay!`, 'success', 5000);
+                    }
+                }
+            });
+        }
         if (n.reason === 'declined') actions.push({ label: 'Cho phép dùng API trả phí tới lúc phục hồi', run: () => AIConfig.allowPaidUntilReset(p, curModel) });
         if (n.reason === 'paidoff') actions.push({ label: `Bật API Key trả phí của ${prov.short}`, run: () => AISettingsUI.focusKeyRow(p, 'paid', 'on') });
         if (n.reason === 'nopaid') actions.push({ label: `Thêm API Key trả phí cho ${prov.short}`, run: () => AISettingsUI.focusKeyRow(p, 'paid', 'input') });
@@ -261,6 +272,7 @@ const AIService = {
         if (!plan.paidOnly && freeKeys.length) {
             // Thử lần lượt các key MIỄN PHÍ còn hạn mức (ưu tiên key ít dùng nhất trong ngày); key nào hết thì chuyển key kế tiếp.
             let pool = AIConfig.freePool(p, plan.model);
+            let overloadError = null;
             for (let idx = 0; idx < pool.available.length; idx++) {
                 const k = pool.available[idx];
                 const isLastFreeKey = idx === pool.available.length - 1;
@@ -271,6 +283,17 @@ const AIService = {
                     return out;
                 } catch (e) {
                     if (e && e.isCancelled) throw e;
+                    // Nếu nhánh miễn phí bị quá tải máy chủ (503 High Demand) sau khi đã thử lại & thử model dự phòng:
+                    // nếu còn key miễn phí khác thì thử tiếp, nếu hết mà có key trả phí khả dụng thì xin phép chuyển sang nhánh trả phí ưu tiên.
+                    if (e && e.isOverload) {
+                        overloadError = e;
+                        if (!isLastFreeKey) continue;
+                        if (paidKeys.length && AIConfig.paidUsable(p)) {
+                            reason = 'overload';
+                            break;
+                        }
+                        throw e;
+                    }
                     if (!(e && e.isQuota)) throw e;
                     // Nếu chỉ chạm giới hạn tần suất ngắn theo phút (<= 8s) ở key miễn phí cuối cùng -> tự nghỉ ngắn rồi thử lại 1 lần để không văng lỗi oan.
                     const qi = e.quotaInfo || {};
@@ -291,15 +314,21 @@ const AIService = {
                     console.warn(`[AI] Hết hạn mức miễn phí của ${prov.name} (${plan.model}, ${AIConfig.keyLabel(p, k.id)}).`);
                 }
             }
-            // Tới đây: MỌI key miễn phí của mô hình này đang hết hạn mức và chưa tới giờ phục hồi.
-            pool = AIConfig.freePool(p, plan.model);
-            const st = pool.earliest;
-            if (!st) throw new Error('Không có API Key miễn phí nào dùng được.');
-            if (pool.keys.every(x => x.state.kind === 'minute')) throw AIConfig.pausedError(p, plan.model, st, 'short'); // giới hạn ngắn hạn: chờ rồi thử lại, không cần trả phí
-            if (!paidKeys.length) throw AIConfig.pausedError(p, plan.model, st, rawPaid ? 'paidoff' : 'nopaid');
-            reason = 'quota';
-            resetAt = st.resetAt;
-            kind = st.kind;
+            if (reason !== 'overload') {
+                // Tới đây: MỌI key miễn phí của mô hình này đang hết hạn mức và chưa tới giờ phục hồi.
+                pool = AIConfig.freePool(p, plan.model);
+                const st = pool.earliest;
+                if (!st) throw overloadError || new Error('Không có API Key miễn phí nào dùng được.');
+                const ak = AIConfig.freeKey(p, plan.model);
+                const alreadyApprovedPaid = AIConfig.sessionApproved || AIConfig._approved[ak] === st.resetAt || AIConfig._approved[ak] === 'session';
+                if (pool.keys.every(x => x.state.kind === 'minute') && !(alreadyApprovedPaid && paidKeys.length && AIConfig.paidUsable(p))) {
+                    throw AIConfig.pausedError(p, plan.model, st, 'short'); // giới hạn ngắn hạn: chờ rồi thử lại (trừ khi người dùng đã cho phép dùng trả phí)
+                }
+                if (!paidKeys.length) throw AIConfig.pausedError(p, plan.model, st, rawPaid ? 'paidoff' : 'nopaid');
+                reason = 'quota';
+                resetAt = st.resetAt;
+                kind = st.kind;
+            }
         } else if (!paidKeys.length) {
             if (rawPaid) throw this._keyOffError(p, 'paid');
             if (plan.paidOnly && freeKeys.length) {
@@ -459,18 +488,40 @@ const AIService = {
         }
 
         let attempts = 0;
-        const maxAttempts = 2;
+        const maxAttempts = 3;
         const signal = ctx ? ctx.signal : null;
         let retriedWithoutThinking = false;
+        let switchedOverloadFallbackModel = false;
+        let activeModel = model;
+
+        const waitAbortable = (ms) => new Promise((resolve, reject) => {
+            if (signal && signal.aborted) {
+                const ce = new Error('Đã hủy phân tích AI.');
+                ce.isCancelled = true;
+                return reject(ce);
+            }
+            const t = setTimeout(() => {
+                if (signal) signal.removeEventListener('abort', onAbort);
+                resolve();
+            }, ms);
+            const onAbort = () => {
+                clearTimeout(t);
+                const ce = new Error('Đã hủy phân tích AI.');
+                ce.isCancelled = true;
+                reject(ce);
+            };
+            if (signal) signal.addEventListener('abort', onAbort, { once: true });
+        });
 
         while (attempts < maxAttempts) {
             try {
+                const activeUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(activeModel)}:generateContent`;
                 const reqTimeout = (ctx && ctx.timeoutMs) || this.computeTimeoutMs(base64Images ? (Array.isArray(base64Images) ? base64Images.length : 1) : 0);
-                const response = await this._fetchWithTimeout(url, {
+                const response = await this._fetchWithTimeout(activeUrl, {
                     method: "POST",
                     headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
                     body: JSON.stringify(body)
-                }, reqTimeout, signal, `Gemini · ${model}`);
+                }, reqTimeout, signal, `Gemini · ${activeModel}`);
 
                 const data = await response.json();
 
@@ -485,29 +536,33 @@ const AIService = {
                     // Model bị Google ngừng hỗ trợ thường trả 404/NOT_FOUND với thông điệp chung chung.
                     const isModelNotFound = response.status === 404 || data.error?.status === 'NOT_FOUND' || (/model/i.test(apiMsg) && /not found|not supported|does not exist/i.test(apiMsg));
                     if (isModelNotFound) {
-                        throw new Error(`Model AI "${model}" hiện không khả dụng (có thể đã bị Google ngừng hỗ trợ). Hãy vào Cài đặt > Trí tuệ nhân tạo > "Cập nhật danh sách mô hình" hoặc chọn mô hình khác. (Chi tiết lỗi gốc: ${apiMsg})`);
+                        throw new Error(`Model AI "${activeModel}" hiện không khả dụng (có thể đã bị Google ngừng hỗ trợ). Hãy vào Cài đặt > Trí tuệ nhân tạo > "Cập nhật danh sách mô hình" hoặc chọn mô hình khác. (Chi tiết lỗi gốc: ${apiMsg})`);
                     }
 
                     // Hết hạn mức / quá giới hạn request (429 RESOURCE_EXHAUSTED)
                     const isQuotaExceeded = response.status === 429 || data.error?.status === 'RESOURCE_EXHAUSTED' || /quota|rate limit|resource_exhausted/i.test(apiMsg);
                     if (isQuotaExceeded) {
                         const detailText = JSON.stringify(data.error?.details || '');
-                        // Google hết công suất mô hình: không phải hết hạn mức của người dùng
+                        // Google hết công suất mô hình: không phải hết hạn mức của người dùng -> gắn cờ isOverload để tự thử lại / đổi nhánh dự phòng
                         if (/MODEL_CAPACITY_EXHAUSTED/i.test(detailText)) {
-                            throw new Error(`Mô hình "${model}" của Google đang quá tải (hết công suất phía Google, không phải hết hạn mức của bạn). Vui lòng thử lại sau ít phút.`);
+                            const oe = new Error(`Mô hình "${activeModel}" của Google đang quá tải (hết công suất phía Google, không phải hết hạn mức của bạn). Vui lòng thử lại sau ít phút.`);
+                            oe.isOverload = true;
+                            throw oe;
                         }
                         const all = apiMsg + ' ' + detailText;
                         // Phân loại: theo ngày (RPD/TPD) | theo phút (RPM/TPM) | không rõ
                         const kind = /PerDay|per day|daily|RequestsPerDay|TokensPerDay/i.test(all) ? 'day'
                             : (/PerMinute|per minute|\brpm\b|\btpm\b|minute/i.test(all) ? 'minute' : 'unknown');
                         const retry = /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/.exec(detailText) || /retry in (\d+(?:\.\d+)?)s/i.exec(apiMsg);
-                        throw this._quotaError(`Hết hạn mức của API Key Gemini (${kind === 'day' ? 'theo ngày' : kind === 'minute' ? 'theo phút' : 'không rõ loại'}).`, { kind, model, retryMs: retry ? Math.round(parseFloat(retry[1]) * 1000) : 0 });
+                        throw this._quotaError(`Hết hạn mức của API Key Gemini (${kind === 'day' ? 'theo ngày' : kind === 'minute' ? 'theo phút' : 'không rõ loại'}).`, { kind, model: activeModel, retryMs: retry ? Math.round(parseFloat(retry[1]) * 1000) : 0 });
                     }
 
                     // Quá tải máy chủ (503 / High Demand)
                     const isOverloadStatus = response.status === 503 || /high demand|overloaded|unavailable/i.test(apiMsg);
                     if (isOverloadStatus) {
-                        throw new Error(`Hệ thống AI của Google hiện đang bị quá tải tạm thời (503 High Demand). Vui lòng đợi 1-2 phút rồi thử lại.`);
+                        const oe = new Error(`Hệ thống AI của Google hiện đang bị quá tải tạm thời (503 High Demand). Vui lòng đợi 1-2 phút rồi thử lại.`);
+                        oe.isOverload = true;
+                        throw oe;
                     }
 
                     throw new Error(apiMsg);
@@ -538,11 +593,22 @@ const AIService = {
                 }
             } catch (error) {
                 if (error && error.isCancelled) throw error;
-                const isOverloaded = error.message.includes("quá tải") || error.message.includes("high demand") || error.message.includes("503") || error.message.includes("overloaded");
+                const isOverloaded = !!(error && (error.isOverload || /quá tải|high demand|\b503\b|overloaded/i.test(error.message || '')));
+                if (isOverloaded && error) error.isOverload = true;
                 attempts++;
                 if (isOverloaded && attempts < maxAttempts && !(signal && signal.aborted)) {
-                    console.warn(`Gemini API overloaded. Retrying in 2 seconds... (Attempt ${attempts}/${maxAttempts})`);
-                    await new Promise(r => setTimeout(r, 2000));
+                    // Lần thử cuối trên dòng Flash: tự động chuyển sang nhánh Flash dự phòng (gemini-flash-latest <-> gemini-3.0-flash) vì thường chỉ 1 cụm model của Google bị nghẽn 503.
+                    if (attempts === maxAttempts - 1 && !switchedOverloadFallbackModel && /flash/i.test(activeModel)) {
+                        const altModel = activeModel === 'gemini-flash-latest' ? 'gemini-3.0-flash' : 'gemini-flash-latest';
+                        switchedOverloadFallbackModel = true;
+                        console.warn(`Gemini "${activeModel}" đang 503 quá tải — tự chuyển thử nhánh dự phòng "${altModel}"...`);
+                        activeModel = altModel;
+                        await waitAbortable(1500);
+                    } else {
+                        const backoffMs = attempts === 1 ? 2500 : 4500;
+                        console.warn(`Gemini API overloaded. Retrying in ${backoffMs}ms... (Attempt ${attempts}/${maxAttempts})`);
+                        await waitAbortable(backoffMs);
+                    }
                 } else {
                     if (!error.isQuota) console.error("Gemini API Error:", error); // hết hạn mức là tình huống bình thường (sẽ chuyển sang key trả phí)
                     throw error;
