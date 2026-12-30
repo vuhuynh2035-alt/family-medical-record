@@ -865,6 +865,109 @@ function check(name, condition) {
   });
   check('Lưu hồ sơ từ ô chi phí có dấu phân cách: lưu đúng số nguyên 30490000 để thống kê tổng chi phí chính xác', savedCostCheck);
 
+  // Kiểm tra Kho thư mục Đánh giá AI (tự lưu Phân tích AI & Tra cứu chuyên sâu theo từng người -> từng loại -> thời gian, mở lại không tốn API, đánh giá lại & đóng gói trong file Backup)
+  console.log('\n[Kho thư mục Đánh giá AI & Sao lưu đầy đủ đánh giá AI]');
+  const aiArchiveCheck = await page.evaluate(async () => {
+    const out = {};
+    const origAssess = AIService.generateHealthAssessment;
+    const origSearch = AIService.searchDiseaseInfo;
+    let assessCalls = 0;
+    let searchCalls = 0;
+    AIService.generateHealthAssessment = async (rec, mem) => {
+      assessCalls += 1;
+      await new Promise(r => setTimeout(r, 25));
+      return `### Phân tích AI lần ${assessCalls}\nBệnh nhân ${mem.name} - ${rec.hospital}`;
+    };
+    AIService.searchDiseaseInfo = async (q) => {
+      searchCalls += 1;
+      await new Promise(r => setTimeout(r, 25));
+      return `### Tra cứu chuyên sâu lần ${searchCalls}\nChủ đề: ${q}`;
+    };
+    try {
+      const m = DataManager.getMembers()[0];
+      const rec = DataManager.getRecords(m.id).find(x => x.hospital === 'BV Tâm Anh Test Chi Phí') || DataManager.getRecords(m.id)[0];
+
+      // 1. Lần đầu bấm Phân tích AI -> gọi AI & tự lưu vào thư mục của thành viên với tên theo thời gian
+      await window.openRecordAiAssessment(m.id, rec.id, false);
+      const savedAssess1 = DataManager.getAiArchivesForRecord(m.id, rec.id, 'assessment');
+      out.autoSavedAssess = assessCalls === 1 && savedAssess1.length === 1 && /^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_Phan-tich-AI/.test(savedAssess1[0].fileName);
+
+      // 2. Mở lại Phân tích AI lần 2 -> mở ngay bản đã lưu trên máy, KHÔNG gọi lại AI (assessCalls vẫn = 1)
+      closeModal('modal-ai-assessment');
+      await window.openRecordAiAssessment(m.id, rec.id, false);
+      const contentShown = document.getElementById('ai-assessment-content')?.innerText || '';
+      out.reopenWithoutApiCall = assessCalls === 1 && contentShown.includes('Phân tích AI lần 1');
+
+      // 3. Bấm "Cho AI phân tích lại" -> gọi AI tạo bản mới (assessCalls = 2), lưu thêm bản thứ 2 theo thời gian & hiện bộ chọn phiên bản
+      await new Promise(r => setTimeout(r, 1100)); // cách nhau >=1s để khác mốc thời gian tên tệp
+      await window.openRecordAiAssessment(m.id, rec.id, true);
+      const savedAssess2 = DataManager.getAiArchivesForRecord(m.id, rec.id, 'assessment');
+      const verSelectVisible = !document.getElementById('ai-assessment-version-row').classList.contains('hidden')
+        && document.getElementById('ai-assessment-version-select').options.length === 2;
+      out.rerunCreatesNewTimestampedVersion = assessCalls === 2 && savedAssess2.length === 2
+        && new Date(savedAssess2[0].createdAt) >= new Date(savedAssess2[1].createdAt)
+        && verSelectVisible;
+      closeModal('modal-ai-assessment');
+
+      // 4. Tra cứu chuyên sâu -> tự lưu vào nhánh "Tra cứu chuyên sâu", mở lại không gọi API
+      await window.openRecordDiseaseSearch(m.id, rec.id, 'Tăng huyết áp vô căn', false);
+      await window.openRecordDiseaseSearch(m.id, rec.id, 'Tăng huyết áp vô căn', false);
+      const savedSearch = DataManager.getAiArchivesForRecord(m.id, rec.id, 'search', 'Tăng huyết áp vô căn');
+      out.autoSavedSearchAndCachedOffline = searchCalls === 1 && savedSearch.length === 1
+        && /^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_Tra-cuu-chuyen-sau/.test(savedSearch[0].fileName);
+      closeModal('modal-ai-assessment');
+
+      // 5. Mở Kho thư mục Đánh giá AI -> có thư mục người dùng, chia đúng thư mục loại đánh giá, tìm kiếm hoạt động
+      window.openAiArchiveModal(m.id, 'all');
+      const modalTreeText = document.getElementById('ai-archive-modal-tree')?.innerText || '';
+      out.folderTreeGroupedByPersonAndType = modalTreeText.includes('Thư mục:')
+        && modalTreeText.includes('Phân tích AI hồ sơ bệnh án')
+        && modalTreeText.includes('Tra cứu chuyên sâu')
+        && document.querySelectorAll('#ai-archive-modal-tree .ai-archive-item').length >= 3;
+
+      // 5b. Bấm Xem từ Kho AI -> #modal-ai-assessment nổi trên #modal-ai-archive; bấm Quay lại đóng đúng #modal-ai-assessment trước
+      const firstViewBtn = document.querySelector('#ai-archive-modal-tree .btn-archive-view');
+      const modalArchive = document.getElementById('modal-ai-archive');
+      const modalAssess = document.getElementById('modal-ai-assessment');
+      if (firstViewBtn) firstViewBtn.click();
+      const assessZ = parseInt(window.getComputedStyle(modalAssess).zIndex, 10) || 0;
+      const archiveZ = parseInt(window.getComputedStyle(modalArchive).zIndex, 10) || 0;
+      const assessShownOverArchive = !modalAssess.classList.contains('hidden')
+        && !modalArchive.classList.contains('hidden')
+        && assessZ > archiveZ
+        && (document.getElementById('ai-assessment-content')?.innerText || '').trim().length > 0;
+      document.getElementById('btn-floating-back')?.click();
+      const backClosedAssessFirst = modalAssess.classList.contains('hidden') && !modalArchive.classList.contains('hidden');
+      document.getElementById('btn-floating-back')?.click();
+      const backClosedArchiveSecond = modalArchive.classList.contains('hidden');
+      out.archiveViewModalStackingAndBack = assessShownOverArchive && backClosedAssessFirst && backClosedArchiveSecond;
+      if (!modalArchive.classList.contains('hidden')) closeModal('modal-ai-archive');
+
+      // 6. Tạo file Backup -> xóa sạch kho AI trên máy -> Khôi phục từ file Backup -> toàn bộ đánh giá AI còn nguyên vẹn 100%
+      const backupJson = await DataManager.exportData({ data: true, settings: true, apiKeys: false });
+      const parsedBackup = JSON.parse(backupJson);
+      const hasArchiveKeyInBackup = !!parsedBackup.localStorage[`family_ai_archive_m_${m.id}`];
+      localStorage.removeItem(`family_ai_archive_m_${m.id}`);
+      const wipedEmpty = DataManager.getRawAiArchive(m.id).length === 0;
+      await DataManager.importData(backupJson);
+      const restoredArchive = DataManager.getRawAiArchive(m.id);
+      out.backupAndRestorePreservesAiArchive = hasArchiveKeyInBackup && wipedEmpty && restoredArchive.length === 3
+        && restoredArchive.some(x => x.category === 'assessment' && x.content.includes('Phân tích AI lần 2'))
+        && restoredArchive.some(x => x.category === 'search' && x.searchQuery === 'Tăng huyết áp vô căn');
+    } finally {
+      AIService.generateHealthAssessment = origAssess;
+      AIService.searchDiseaseInfo = origSearch;
+    }
+    return out;
+  });
+  check('Phân tích AI tự động lưu trên máy với tên đặt theo thời gian (YYYY-MM-DD_HH-MM-SS_Phan-tich-AI...)', aiArchiveCheck.autoSavedAssess);
+  check('Mở lại Phân tích AI của hồ sơ: hiển thị ngay bản đã lưu trên máy mà không tốn lượt gọi AI mới', aiArchiveCheck.reopenWithoutApiCall);
+  check('Bấm «Cho AI phân tích lại»: tạo thêm bản đánh giá mới xếp theo thứ tự thời gian và cho chọn xem lại bản cũ', aiArchiveCheck.rerunCreatesNewTimestampedVersion);
+  check('Tra cứu chuyên sâu tự động lưu trên máy theo thời gian và mở xem lại offline ngay lập tức', aiArchiveCheck.autoSavedSearchAndCachedOffline);
+  check('Kho thư mục Đánh giá AI: sắp xếp rõ theo Thư mục từng người -> Từng loại đánh giá -> Thứ tự thời gian', aiArchiveCheck.folderTreeGroupedByPersonAndType);
+  check('Mở Xem từ Kho AI: hộp thoại đánh giá nổi phía trên Kho AI và nút Quay lại đóng đúng thứ tự', aiArchiveCheck.archiveViewModalStackingAndBack);
+  check('Sao lưu & Khôi phục (Backup): đóng gói và khôi phục đầy đủ 100% Kho đánh giá AI của từng thành viên', aiArchiveCheck.backupAndRestorePreservesAiArchive);
+
   // Kiểm tra quét 4 ảnh trước -> tải thêm 2 ảnh sau: cảnh báo danh sách ảnh đổi, giữ cache 4 ảnh đầu & tự viết lại Báo cáo mới cho đủ 6 ảnh
   await page.evaluate(() => {
     window._origExtractInc = AIService.extractDataFromImage;

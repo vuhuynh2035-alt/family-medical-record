@@ -669,7 +669,7 @@ window.returnHomeAfterPaidDeclined = () => {
 
 const CURRENT_APP_VERSION = 'v2.9.124';
 const APP_CHANGELOG = {
-    'latest': '• Tự động lưu toàn bộ Phân tích AI, Tra cứu chuyên sâu, Đánh giá xu hướng và Báo cáo quét AI vào «Kho thư mục Đánh giá AI» riêng trên máy: phân theo thư mục từng người -> từng loại đánh giá -> đặt tên và sắp xếp theo thời gian để dễ tìm lại, nghe đọc hoặc cho AI phân tích lại.\n• Tạo Báo cáo đánh giá được chờ lâu hơn: API miễn phí viết báo cáo nhiều trang không còn bị cắt sau khoảng 24 giây. Nếu nhánh miễn phí vẫn quá chậm, app hỏi chuyển sang API trả phí để làm tiếp.\n• Ô «Chi phí (VNĐ)» tự động hiển thị dấu chấm phân cách hàng nghìn (ví dụ: 30.490.000) dễ đọc.\n• Bổ sung nút «Thư mục» và kéo-thả nguyên thư mục ở mục Quét thông minh PDF/ảnh.',
+    'latest': '• Tự động lưu toàn bộ Phân tích AI, Tra cứu chuyên sâu, Đánh giá xu hướng và Báo cáo quét AI vào «Kho thư mục Đánh giá AI» riêng trên máy (đồng thời tự động đóng gói đầy đủ vào file Sao lưu / Khôi phục): phân theo thư mục từng người -> từng loại đánh giá -> đặt tên và sắp xếp theo thời gian để dễ tìm lại, nghe đọc hoặc cho AI phân tích lại.\n• Tạo Báo cáo đánh giá được chờ lâu hơn: API miễn phí viết báo cáo nhiều trang không còn bị cắt sau khoảng 24 giây. Nếu nhánh miễn phí vẫn quá chậm, app hỏi chuyển sang API trả phí để làm tiếp.\n• Ô «Chi phí (VNĐ)» tự động hiển thị dấu chấm phân cách hàng nghìn (ví dụ: 30.490.000) dễ đọc.\n• Bổ sung nút «Thư mục» và kéo-thả nguyên thư mục ở mục Quét thông minh PDF/ảnh.',
     'v2.9.107': '• Sửa lỗi ứng dụng tự tải lại liên tục khi mở (Service Worker chiếm quyền điều khiển rồi bắt trình duyệt reload).\n• Tải mã nguồn từ mạng trước, chỉ dùng bản nhớ tạm khi mất mạng — tránh kẹt một bản JavaScript cũ làm trang không chạy.\n• Thanh báo có bản cập nhật không còn che nút Lưu ở các hộp thoại.',
     'v2.9.105': '• Phục hồi giao diện chuẩn (v2.9.91): Màn hình nhỏ (điện thoại thông thường) hiển thị 1 cột rộng rãi, dễ nhìn; Màn hình lớn (máy tính bảng, PC, điện thoại màn hình gập mở rộng) tự động hiển thị 2 cột cân đối, đẹp mắt.\n• Phục hồi thanh Header với các nút Chuông, Trợ giúp, Cài đặt và Tắt app trên cùng 1 hàng gọn gàng, không bị tràn hay mất nút.',
     'v2.9.104': '• Khắc phục hoàn toàn sự cố nút "Đã nắm rõ" trong Thông báo hệ thống: Khi bấm "Đã nắm rõ", thông báo sẽ biến mất ngay lập tức và tự động thu gọn vào mục đã đọc, không còn hiển thị lặp lại.\n• Tối ưu hóa huy hiệu (badge) thông báo và đồng bộ trạng thái đọc trên mọi thiết bị.',
@@ -843,14 +843,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         history.pushState({ appState: 'running' }, '');
 
         // 1. Đóng modal trên cùng (nếu có, và bỏ qua modal khóa PIN)
-        const visibleModals = Array.from(document.querySelectorAll('.modal-overlay:not(.hidden)'));
+        const topModal = typeof getTopVisibleModal === 'function' ? getTopVisibleModal() : null;
         let hasOpenModal = false;
-        if (visibleModals.length > 0) {
-            const topModal = visibleModals[visibleModals.length - 1];
-            if (topModal && topModal.id && topModal.id !== 'modal-pin-lock') {
-                closeModal(topModal.id);
-                hasOpenModal = true;
-            }
+        if (topModal && topModal.id && topModal.id !== 'modal-pin-lock') {
+            closeModal(topModal.id);
+            hasOpenModal = true;
         }
         
         // 2. Nếu không có modal, xử lý chuyển View
@@ -2138,6 +2135,8 @@ function setupEventListeners() {
         const activeProvider = DataManager.getProviderTrend();
         const pName = getProviderDisplayName(activeProvider);
         
+        document.getElementById('ai-assessment-archive-bar')?.classList.add('hidden');
+        window.currentArchiveItem = null;
         document.querySelector('#modal-ai-assessment .modal-header h3').innerHTML = `<span class="material-symbols-rounded ai-sparkle">auto_awesome</span> ${pName} Đánh giá xu hướng sức khỏe`;
         openModal('modal-ai-assessment');
         const loading = document.getElementById('ai-assessment-loading');
@@ -4165,6 +4164,22 @@ function setupEventListeners() {
 }
 
 // --- LOGIC FUNCTIONS ---
+function getTopVisibleModal() {
+    const visibleModals = Array.from(document.querySelectorAll('.modal-overlay:not(.hidden)'));
+    if (visibleModals.length === 0) return null;
+    let best = visibleModals[0];
+    let bestZ = parseInt(window.getComputedStyle(best).zIndex, 10) || 0;
+    for (let i = 1; i < visibleModals.length; i++) {
+        const el = visibleModals[i];
+        const z = parseInt(window.getComputedStyle(el).zIndex, 10) || 0;
+        if (z >= bestZ) {
+            best = el;
+            bestZ = z;
+        }
+    }
+    return best;
+}
+
 function updateFloatingBackButtonState() {
     const floatingBackBtn = document.getElementById('btn-floating-back');
     if (!floatingBackBtn) return;
@@ -6242,13 +6257,10 @@ document.addEventListener('click', async (e) => {
 // ==================== NÚT NỔI "QUAY VỀ" (FLOATING LEFT BACK BUTTON) ====================
 document.getElementById('btn-floating-back')?.addEventListener('click', () => {
     // 1. Nếu có modal đang mở -> Đóng modal trên cùng
-    const visibleModals = Array.from(document.querySelectorAll('.modal-overlay:not(.hidden)'));
-    if (visibleModals.length > 0) {
-        const topModal = visibleModals[visibleModals.length - 1];
-        if (topModal && topModal.id) {
-            closeModal(topModal.id);
-            return;
-        }
+    const topModal = getTopVisibleModal();
+    if (topModal && topModal.id) {
+        closeModal(topModal.id);
+        return;
     }
 
     // 2. Nếu đang ở màn hình Chi tiết Thành viên -> Quay về Dashboard (Danh sách thành viên)
