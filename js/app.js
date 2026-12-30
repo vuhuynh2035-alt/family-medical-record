@@ -667,7 +667,7 @@ window.returnHomeAfterPaidDeclined = () => {
     }
 };
 
-const CURRENT_APP_VERSION = 'v2.9.121';
+const CURRENT_APP_VERSION = 'v2.9.122';
 const APP_CHANGELOG = {
     'latest': '• Bổ sung nút «Thư mục» và kéo-thả nguyên thư mục ở mục Quét thông minh: cho phép chọn cả thư mục chứa các tệp PDF/ảnh xét nghiệm cùng lúc (tự động lọc bỏ tệp rác hệ thống và sắp xếp đúng thứ tự tên tệp).\n• Khắc phục lỗi treo quá thời gian chờ tối đa khi đọc nhiều ảnh trên dòng Gemini 3 (bổ sung thinkingLevel minimal và ngắt cứng khi kẹt luồng dữ liệu phản hồi).\n• Khi API miễn phí hết hạn mức hoặc quá tải, app hỏi có chuyển sang API trả phí để làm tiếp hay không. Đồng ý thì dùng key trả phí để hoàn tất tác vụ đang chạy. Không đồng ý thì hủy thao tác và về màn hình chính.\n• Tự động cập nhật Báo cáo đánh giá khi tải thêm ảnh lần 2: nhớ kết quả các đợt 4 ảnh đã đọc (không tốn lại hạn mức), chỉ đọc phần ảnh mới thêm và bắt buộc tổng hợp lại Báo cáo đánh giá mới đầy đủ trên toàn bộ số ảnh.',
     'v2.9.107': '• Sửa lỗi ứng dụng tự tải lại liên tục khi mở (Service Worker chiếm quyền điều khiển rồi bắt trình duyệt reload).\n• Tải mã nguồn từ mạng trước, chỉ dùng bản nhớ tạm khi mất mạng — tránh kẹt một bản JavaScript cũ làm trang không chạy.\n• Thanh báo có bản cập nhật không còn che nút Lưu ở các hộp thoại.',
