@@ -669,7 +669,7 @@ window.returnHomeAfterPaidDeclined = () => {
 
 const CURRENT_APP_VERSION = 'v2.9.125';
 const APP_CHANGELOG = {
-    'latest': '• Tự động lưu toàn bộ Phân tích AI, Tra cứu chuyên sâu, Đánh giá xu hướng và Báo cáo quét AI vào «Kho thư mục Đánh giá AI» riêng trên máy (đồng thời tự động đóng gói đầy đủ vào file Sao lưu / Khôi phục): phân theo thư mục từng người -> từng loại đánh giá -> đặt tên và sắp xếp theo thời gian để dễ tìm lại, nghe đọc hoặc cho AI phân tích lại.\n• Tạo Báo cáo đánh giá được chờ lâu hơn: API miễn phí viết báo cáo nhiều trang không còn bị cắt sau khoảng 24 giây. Nếu nhánh miễn phí vẫn quá chậm, app hỏi chuyển sang API trả phí để làm tiếp.\n• Ô «Chi phí (VNĐ)» tự động hiển thị dấu chấm phân cách hàng nghìn (ví dụ: 30.490.000) dễ đọc.\n• Bổ sung nút «Thư mục» và kéo-thả nguyên thư mục ở mục Quét thông minh PDF/ảnh.',
+    'latest': '• Hiển thị rõ tên mô hình AI cụ thể (ví dụ: Gemini 4 Neon, Gemini 4 Carbon, Gemini 3.0 Flash...) ngay trên tiêu đề «Tra cứu chuyên sâu», «Phân tích AI», «Đánh giá xu hướng» và lưu kèm vào tên tệp & Kho đánh giá AI để dễ phân biệt khi đổi mô hình đánh giá lại.\n• Tự động lưu toàn bộ Phân tích AI, Tra cứu chuyên sâu, Đánh giá xu hướng và Báo cáo quét AI vào «Kho thư mục Đánh giá AI» riêng trên máy (đồng thời tự động đóng gói đầy đủ vào file Sao lưu / Khôi phục): phân theo thư mục từng người -> từng loại đánh giá -> đặt tên và sắp xếp theo thời gian để dễ tìm lại, nghe đọc hoặc cho AI phân tích lại.\n• Tạo Báo cáo đánh giá được chờ lâu hơn: API miễn phí viết báo cáo nhiều trang không còn bị cắt sau khoảng 24 giây. Nếu nhánh miễn phí vẫn quá chậm, app hỏi chuyển sang API trả phí để làm tiếp.\n• Ô «Chi phí (VNĐ)» tự động hiển thị dấu chấm phân cách hàng nghìn (ví dụ: 30.490.000) dễ đọc.\n• Bổ sung nút «Thư mục» và kéo-thả nguyên thư mục ở mục Quét thông minh PDF/ảnh.',
     'v2.9.107': '• Sửa lỗi ứng dụng tự tải lại liên tục khi mở (Service Worker chiếm quyền điều khiển rồi bắt trình duyệt reload).\n• Tải mã nguồn từ mạng trước, chỉ dùng bản nhớ tạm khi mất mạng — tránh kẹt một bản JavaScript cũ làm trang không chạy.\n• Thanh báo có bản cập nhật không còn che nút Lưu ở các hộp thoại.',
     'v2.9.105': '• Phục hồi giao diện chuẩn (v2.9.91): Màn hình nhỏ (điện thoại thông thường) hiển thị 1 cột rộng rãi, dễ nhìn; Màn hình lớn (máy tính bảng, PC, điện thoại màn hình gập mở rộng) tự động hiển thị 2 cột cân đối, đẹp mắt.\n• Phục hồi thanh Header với các nút Chuông, Trợ giúp, Cài đặt và Tắt app trên cùng 1 hàng gọn gàng, không bị tràn hay mất nút.',
     'v2.9.104': '• Khắc phục hoàn toàn sự cố nút "Đã nắm rõ" trong Thông báo hệ thống: Khi bấm "Đã nắm rõ", thông báo sẽ biến mất ngay lập tức và tự động thu gọn vào mục đã đọc, không còn hiển thị lặp lại.\n• Tối ưu hóa huy hiệu (badge) thông báo và đồng bộ trạng thái đọc trên mọi thiết bị.',
@@ -2083,7 +2083,7 @@ function setupEventListeners() {
             div.innerHTML = `
                 <div style="display: flex; justify-content: space-between; align-items: flex-start;">
                     <div>
-                        <div style="font-weight: 600; color: var(--primary-blue); font-size: 14px;">${r.title || 'Đánh giá xu hướng'}</div>
+                        <div style="font-weight: 600; color: var(--primary-blue); font-size: 14px;">${UI.escapeHtml(r.title || 'Đánh giá xu hướng')}${(r.modelLabel || r.provider) ? ` (${UI.escapeHtml(r.modelLabel || r.provider)})` : ''}</div>
                         <div style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">${formatDateShort(r.date)}</div>
                         <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">${summaryHTML}</div>
                     </div>
@@ -2104,6 +2104,7 @@ function setupEventListeners() {
             div.addEventListener('click', () => {
                 window.currentTrendMetadata = r;
                 const ts = DataManager.formatArchiveTimestamp(r.date);
+                const trModelLabel = r.modelLabel || r.provider || '';
                 if (typeof window.openSavedAiArchiveItem === 'function') {
                     window.openSavedAiArchiveItem({
                         id: 'legacy_tr_' + r.id,
@@ -2112,12 +2113,15 @@ function setupEventListeners() {
                         createdAt: ts.iso,
                         timeLabel: ts.timeLabel,
                         displayTime: ts.displayTime,
-                        fileName: DataManager.buildArchiveFileName('trend', ts.iso, ''),
+                        fileName: DataManager.buildArchiveFileName('trend', ts.iso, '', trModelLabel),
                         title: r.title || 'Đánh giá xu hướng sức khỏe',
+                        modelId: r.modelId || '',
+                        modelLabel: trModelLabel,
+                        provider: trModelLabel,
                         content: r.content
                     });
                 } else {
-                    document.querySelector('#modal-ai-assessment .modal-header h3').innerHTML = `<span class="material-symbols-rounded ai-sparkle">history</span> Đánh giá xu hướng sức khỏe (Đã lưu)`;
+                    document.querySelector('#modal-ai-assessment .modal-header h3').innerHTML = `<span class="material-symbols-rounded ai-sparkle">history</span> Đánh giá xu hướng sức khỏe${trModelLabel ? ` (${UI.escapeHtml(trModelLabel)})` : ''}`;
                     document.getElementById('ai-assessment-loading').classList.add('hidden');
                     const contentEl = document.getElementById('ai-assessment-content');
                     contentEl.innerHTML = UI.renderMarkdown(r.content);
@@ -2132,22 +2136,27 @@ function setupEventListeners() {
     document.getElementById('btn-create-new-trend').addEventListener('click', async () => {
         const records = DataManager.getRecords(currentMemberId);
         const member = DataManager.getMembers().find(m => m.id === currentMemberId);
-        const activeProvider = DataManager.getProviderTrend();
-        const pName = getProviderDisplayName(activeProvider);
+        const plannedPlan = AIConfig.resolve('trend');
+        const plannedModelName = AIConfig.formatModelDisplayName(plannedPlan.provider, plannedPlan.model);
         
         document.getElementById('ai-assessment-archive-bar')?.classList.add('hidden');
         window.currentArchiveItem = null;
-        document.querySelector('#modal-ai-assessment .modal-header h3').innerHTML = `<span class="material-symbols-rounded ai-sparkle">auto_awesome</span> ${pName} Đánh giá xu hướng sức khỏe`;
+        document.querySelector('#modal-ai-assessment .modal-header h3').innerHTML = `<span class="material-symbols-rounded ai-sparkle">auto_awesome</span> Đánh giá xu hướng (${UI.escapeHtml(plannedModelName)})`;
         openModal('modal-ai-assessment');
         const loading = document.getElementById('ai-assessment-loading');
         const content = document.getElementById('ai-assessment-content');
         
-        loading.innerHTML = `<span class="loading-spinner"></span> ${pName} đang phân tích toàn bộ lịch sử khám bệnh...`;
+        loading.innerHTML = `<span class="loading-spinner"></span> ${UI.escapeHtml(plannedModelName)} đang phân tích toàn bộ lịch sử khám bệnh...`;
         loading.classList.remove('hidden');
         content.innerHTML = '';
         
         try {
-            const mdText = await AIService.evaluateHealthTrend(records, member);
+            const metaOut = {};
+            const mdText = await AIService.evaluateHealthTrend(records, member, { metaOut });
+            const actualProvider = metaOut.provider || plannedPlan.provider;
+            const actualModelId = metaOut.model || plannedPlan.model;
+            const actualModelName = AIConfig.formatModelDisplayName(actualProvider, actualModelId);
+            document.querySelector('#modal-ai-assessment .modal-header h3').innerHTML = `<span class="material-symbols-rounded ai-sparkle">trending_up</span> Đánh giá xu hướng (${UI.escapeHtml(actualModelName)})`;
             loading.classList.add('hidden');
             content.innerHTML = UI.renderMarkdown(mdText);
             
@@ -2166,6 +2175,9 @@ function setupEventListeners() {
                 date: new Date().toISOString(),
                 recordIds: records.map(r => r.id),
                 comparedRecordsSummary: summary,
+                modelId: actualModelId,
+                modelLabel: actualModelName,
+                provider: actualModelName,
                 content: mdText
             };
             
@@ -2178,7 +2190,9 @@ function setupEventListeners() {
                 trendReportId: window.currentTrendMetadata.id,
                 title: 'Đánh giá xu hướng sức khỏe',
                 subtitle: `Tổng hợp từ ${records.length} hồ sơ`,
-                provider: pName,
+                modelId: actualModelId,
+                modelLabel: actualModelName,
+                provider: actualModelName,
                 content: mdText
             });
             renderTrendReportsList();
@@ -5513,7 +5527,12 @@ document.addEventListener('click', async (e) => {
             btnAnalyzeMeds.innerHTML = `<span class="loading-spinner" style="width: 14px; height: 14px; border-width: 2px; margin-right: 5px;"></span> Đang phân tích...`;
             btnAnalyzeMeds.disabled = true;
             try {
-                const analysis = await AIService.analyzeMedications(record.treatment);
+                const medMetaOut = {};
+                const analysis = await AIService.analyzeMedications(record.treatment, { metaOut: medMetaOut });
+                const medPlan = AIConfig.resolve('chat');
+                const medProv = medMetaOut.provider || medPlan.provider;
+                const medModelId = medMetaOut.model || medPlan.model;
+                const medModelName = AIConfig.formatModelDisplayName(medProv, medModelId);
                 record.medicationAnalysis = analysis;
                 DataManager.saveRecord(currentMemberId, record);
                 DataManager.saveAiArchiveItem(currentMemberId, {
@@ -5522,7 +5541,9 @@ document.addEventListener('click', async (e) => {
                     recordId: record.id,
                     title: `Phân tích đơn thuốc — ${record.hospital || 'Hồ sơ khám'}`,
                     subtitle: [record.date ? `Ngày khám: ${UI.formatDate(record.date)}` : '', record.disease || ''].filter(Boolean).join(' · '),
-                    provider: getProviderDisplayName(DataManager.getProviderChat()),
+                    modelId: medModelId,
+                    modelLabel: medModelName,
+                    provider: medModelName,
                     content: analysis
                 });
                 if (typeof window.renderMemberAiArchiveTab === 'function') window.renderMemberAiArchiveTab();
@@ -7518,6 +7539,17 @@ window.exportCancelICS = async function(planOrReminder) {
         return (member.nickname ? `${member.nickname} (${member.name})` : member.name) || 'Thành viên';
     }
 
+    function resolveModelDisplay(task, meta = null) {
+        const plan = AIConfig.resolve(task);
+        const providerId = (meta && meta.provider) || plan.provider;
+        const modelId = (meta && meta.model) || plan.model;
+        return {
+            providerId,
+            modelId,
+            modelName: AIConfig.formatModelDisplayName(providerId, modelId)
+        };
+    }
+
     function hideAssessmentArchiveBar() {
         document.getElementById('ai-assessment-archive-bar')?.classList.add('hidden');
         window.currentArchiveItem = null;
@@ -7579,7 +7611,8 @@ window.exportCancelICS = async function(planOrReminder) {
                 versions.forEach((v, idx) => {
                     const opt = document.createElement('option');
                     opt.value = v.id;
-                    opt.textContent = `${v.displayTime} — ${v.fileName}${idx === 0 ? ' (Mới nhất)' : ''}`;
+                    const vModel = v.modelLabel || v.provider || '';
+                    opt.textContent = `${v.displayTime}${vModel ? ' · ' + vModel : ''} — ${v.fileName}${idx === 0 ? ' (Mới nhất)' : ''}`;
                     verSel.appendChild(opt);
                 });
                 verSel.value = item.id;
@@ -7601,8 +7634,9 @@ window.exportCancelICS = async function(planOrReminder) {
         if (item.category !== 'trend') window.currentTrendMetadata = null;
         const cat = DataManager.AI_ARCHIVE_CATEGORIES[item.category] || DataManager.AI_ARCHIVE_CATEGORIES.assessment;
         const headerH3 = document.querySelector('#modal-ai-assessment .modal-header h3');
+        const modelTag = item.modelLabel || item.provider || '';
         if (headerH3) {
-            headerH3.innerHTML = `<span class="material-symbols-rounded ai-sparkle">${UI.escapeHtml(cat.icon)}</span> ${UI.escapeHtml(cat.shortLabel)} (Đã lưu · ${UI.escapeHtml(item.displayTime || '')})`;
+            headerH3.innerHTML = `<span class="material-symbols-rounded ai-sparkle">${UI.escapeHtml(cat.icon)}</span> ${UI.escapeHtml(cat.shortLabel)}${modelTag ? ` (${UI.escapeHtml(modelTag)})` : ''}`;
         }
 
         const loading = document.getElementById('ai-assessment-loading');
@@ -7652,26 +7686,29 @@ window.exportCancelICS = async function(planOrReminder) {
 
         window.currentTrendMetadata = null;
         hideAssessmentArchiveBar();
-        const activeProvider = DataManager.getProviderAssessment();
-        const pName = getProviderDisplayName(activeProvider);
+        const planned = resolveModelDisplay('assessment');
 
-        document.querySelector('#modal-ai-assessment .modal-header h3').innerHTML = `<span class="material-symbols-rounded ai-sparkle">psychiatry</span> ${UI.escapeHtml(pName)} Nhận xét tình trạng`;
+        document.querySelector('#modal-ai-assessment .modal-header h3').innerHTML = `<span class="material-symbols-rounded ai-sparkle">psychiatry</span> Phân tích AI (${UI.escapeHtml(planned.modelName)})`;
         openModal('modal-ai-assessment');
         const loading = document.getElementById('ai-assessment-loading');
         const content = document.getElementById('ai-assessment-content');
-        loading.innerHTML = `<span class="loading-spinner"></span> ${UI.escapeHtml(pName)} đang tổng hợp và phân tích hồ sơ...`;
+        loading.innerHTML = `<span class="loading-spinner"></span> ${UI.escapeHtml(planned.modelName)} đang tổng hợp và phân tích hồ sơ...`;
         loading.classList.remove('hidden');
         content.innerHTML = '';
 
         try {
-            const mdText = await AIService.generateHealthAssessment(record, member);
+            const metaOut = {};
+            const mdText = await AIService.generateHealthAssessment(record, member, { metaOut });
+            const actual = resolveModelDisplay('assessment', metaOut);
             loading.classList.add('hidden');
             const savedItem = DataManager.saveAiArchiveItem(memberId, {
                 category: 'assessment',
                 recordId: record.id,
                 title: [record.hospital || 'Hồ sơ khám', record.disease || ''].filter(Boolean).join(' — '),
                 subtitle: [record.date ? `Ngày khám: ${UI.formatDate(record.date)}` : '', record.doctor ? `BS: ${record.doctor}` : ''].filter(Boolean).join(' · '),
-                provider: pName,
+                modelId: actual.modelId,
+                modelLabel: actual.modelName,
+                provider: actual.modelName,
                 content: mdText
             });
             const allVersions = DataManager.getAiArchivesForRecord(memberId, recordId, 'assessment');
@@ -7679,7 +7716,7 @@ window.exportCancelICS = async function(planOrReminder) {
             renderAiArchiveModalIfOpen();
             if (savedItem) {
                 window.openSavedAiArchiveItem(savedItem, allVersions, false);
-                showToast(`Đã tự động lưu Phân tích AI (${savedItem.fileName})`, 'success');
+                showToast(`Đã tự động lưu Phân tích AI (${actual.modelName})`, 'success');
             } else {
                 content.innerHTML = UI.renderMarkdown(mdText);
                 if (typeof attachSectionTtsButtons === 'function') attachSectionTtsButtons(content, 'assessment', '#ai-assessment-content');
@@ -7703,19 +7740,20 @@ window.exportCancelICS = async function(planOrReminder) {
 
         window.currentTrendMetadata = null;
         hideAssessmentArchiveBar();
-        const activeProvider = DataManager.getProviderSearch();
-        const pName = getProviderDisplayName(activeProvider);
+        const planned = resolveModelDisplay('search');
 
-        document.querySelector('#modal-ai-assessment .modal-header h3').innerHTML = `<span class="material-symbols-rounded ai-sparkle">travel_explore</span> Tra cứu chuyên sâu (${UI.escapeHtml(pName)})`;
+        document.querySelector('#modal-ai-assessment .modal-header h3').innerHTML = `<span class="material-symbols-rounded ai-sparkle">travel_explore</span> Tra cứu chuyên sâu (${UI.escapeHtml(planned.modelName)})`;
         openModal('modal-ai-assessment');
         const loading = document.getElementById('ai-assessment-loading');
         const content = document.getElementById('ai-assessment-content');
-        loading.innerHTML = `<span class="loading-spinner"></span> ${UI.escapeHtml(pName)} đang tra cứu chuyên sâu về "${UI.escapeHtml(searchQuery)}"... Xin vui lòng chờ.`;
+        loading.innerHTML = `<span class="loading-spinner"></span> ${UI.escapeHtml(planned.modelName)} đang tra cứu chuyên sâu về "${UI.escapeHtml(searchQuery)}"... Xin vui lòng chờ.`;
         loading.classList.remove('hidden');
         content.innerHTML = '';
 
         try {
-            const aiResult = await AIService.searchDiseaseInfo(searchQuery, { skipCache: !!forceRefresh });
+            const metaOut = {};
+            const aiResult = await AIService.searchDiseaseInfo(searchQuery, { skipCache: !!forceRefresh, metaOut });
+            const actual = resolveModelDisplay('search', metaOut);
             loading.classList.add('hidden');
             const savedItem = DataManager.saveAiArchiveItem(memberId, {
                 category: 'search',
@@ -7723,7 +7761,9 @@ window.exportCancelICS = async function(planOrReminder) {
                 searchQuery,
                 title: searchQuery,
                 subtitle: record ? `Từ hồ sơ: ${record.hospital || ''} (${UI.formatDate(record.date)})` : 'Tra cứu y khoa chuyên sâu',
-                provider: pName,
+                modelId: actual.modelId,
+                modelLabel: actual.modelName,
+                provider: actual.modelName,
                 content: aiResult
             });
             const allVersions = DataManager.getAiArchivesForRecord(memberId, recordId, 'search', searchQuery);
@@ -7731,7 +7771,7 @@ window.exportCancelICS = async function(planOrReminder) {
             renderAiArchiveModalIfOpen();
             if (savedItem) {
                 window.openSavedAiArchiveItem(savedItem, allVersions, false);
-                showToast(`Đã tự động lưu Tra cứu chuyên sâu (${savedItem.fileName})`, 'success');
+                showToast(`Đã tự động lưu Tra cứu chuyên sâu (${actual.modelName})`, 'success');
             } else {
                 content.innerHTML = UI.renderMarkdown(aiResult);
                 if (typeof attachSectionTtsButtons === 'function') attachSectionTtsButtons(content, 'assessment', '#ai-assessment-content');
@@ -7769,6 +7809,8 @@ window.exportCancelICS = async function(planOrReminder) {
                     item.title,
                     item.subtitle,
                     item.searchQuery,
+                    item.modelId,
+                    item.modelLabel,
                     item.provider,
                     (DataManager.AI_ARCHIVE_CATEGORIES[item.category]?.label || ''),
                     (item.content || '').slice(0, 2000)
@@ -7872,7 +7914,7 @@ window.exportCancelICS = async function(planOrReminder) {
                                     ${UI.escapeHtml(item.title)}
                                 </div>
                                 <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">
-                                    🕒 ${UI.escapeHtml(item.displayTime)}${item.provider ? ' · 🤖 ' + UI.escapeHtml(item.provider) : ''}${item.subtitle ? ' · ' + UI.escapeHtml(item.subtitle) : ''}
+                                    🕒 ${UI.escapeHtml(item.displayTime)}${(item.modelLabel || item.provider) ? ' · 🤖 ' + UI.escapeHtml(item.modelLabel || item.provider) : ''}${item.subtitle ? ' · ' + UI.escapeHtml(item.subtitle) : ''}
                                 </div>
                             </div>
                             <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">

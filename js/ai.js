@@ -565,12 +565,30 @@ const AIService = {
         const hasImages = !!images && (!Array.isArray(images) || images.length > 0);
         const imageCount = hasImages ? (Array.isArray(images) ? images.length : 1) : 0;
         const timeoutMs = opts.timeoutMs || this.computeTimeoutMs(imageCount);
+        const resolvedPlan = AIConfig.resolve(task);
         const cacheKey = opts.cacheable && !hasImages
-            ? `${task}|${AIConfig.getRegion()}|${prompt}`
+            ? `${task}|${AIConfig.getRegion()}|${resolvedPlan.provider}|${resolvedPlan.model}|${prompt}`
             : '';
         if (cacheKey) {
             const cached = this._getCached(cacheKey);
-            if (cached) return cached;
+            if (cached) {
+                if (typeof cached === 'object' && cached !== null) {
+                    if (metaOut && typeof metaOut === 'object') {
+                        metaOut.provider = cached.provider || resolvedPlan.provider;
+                        metaOut.model = cached.model || resolvedPlan.model;
+                        metaOut.finishReason = cached.finishReason || 'STOP';
+                        metaOut.truncated = false;
+                    }
+                    return cached.text;
+                }
+                if (metaOut && typeof metaOut === 'object') {
+                    metaOut.provider = resolvedPlan.provider;
+                    metaOut.model = resolvedPlan.model;
+                    metaOut.finishReason = 'STOP';
+                    metaOut.truncated = false;
+                }
+                return cached;
+            }
         }
         const outText = await this._run(task, async (ctx) => {
             ctx.noThinking = !!noThinking;
@@ -605,7 +623,12 @@ const AIService = {
             return text;
         }, { signal, timeoutMs });
         if (cacheKey && outText && !(metaOut && metaOut.truncated)) {
-            this._setCached(cacheKey, outText);
+            this._setCached(cacheKey, {
+                text: outText,
+                provider: (metaOut && metaOut.provider) || resolvedPlan.provider,
+                model: (metaOut && metaOut.model) || resolvedPlan.model,
+                finishReason: (metaOut && metaOut.finishReason) || 'STOP'
+            });
         }
         return outText;
     },
@@ -795,6 +818,7 @@ const AIService = {
                     const visibleParts = respParts.filter(p => !p.thought && typeof p.text === 'string').map(p => p.text);
                     const text = (visibleParts.length > 0 ? visibleParts : respParts.map(p => (typeof p.text === 'string' ? p.text : ''))).join('');
                     if (ctx) {
+                        ctx.model = activeModel;
                         ctx.finishReason = finishReason;
                         ctx.truncated = finishReason === 'MAX_TOKENS';
                     }
@@ -1162,7 +1186,7 @@ Yêu cầu định dạng báo cáo (Sử dụng Markdown rõ ràng, đẹp mắ
     },
 
     // 2. Health Assessment
-    async generateHealthAssessment(recordData, memberProfile) {
+    async generateHealthAssessment(recordData, memberProfile, opts = {}) {
         let extraInfo = '';
         if (recordData.bp || recordData.hr || recordData.temp || recordData.spo2) {
             extraInfo += `\n- Sinh hiệu: HA ${recordData.bp || '-'}, Nhịp tim ${recordData.hr || '-'}, Nhiệt độ ${recordData.temp || '-'}, SpO2 ${recordData.spo2 || '-'}%`;
@@ -1197,11 +1221,14 @@ Vui lòng phân tích và đưa ra nhận xét:
 3. Lời khuyên cụ thể về cách sinh hoạt, chế độ dinh dưỡng, vận động để cải thiện tình trạng.
 4. Những dấu hiệu nguy hiểm cần theo dõi thêm và khi nào cần đi tái khám.`;
 
-        return await this.route('assessment', prompt + this.getLanguagePromptInstruction(), { temperature: 0.2 });
+        return await this.route('assessment', prompt + this.getLanguagePromptInstruction(), {
+            temperature: 0.2,
+            metaOut: (opts && opts.metaOut) || null
+        });
     },
 
     // Đánh giá xu hướng sức khỏe từ toàn bộ hồ sơ
-    async evaluateHealthTrend(records, memberProfile) {
+    async evaluateHealthTrend(records, memberProfile, opts = {}) {
         // Sắp xếp records theo thời gian tăng dần
         const sortedRecords = [...records].sort((a, b) => new Date(a.date) - new Date(b.date));
         
@@ -1243,7 +1270,10 @@ Vui lòng phân tích và xuất Báo cáo Đánh giá Xu hướng Sức khỏe 
 3. **Phân tích bệnh lý:** Các bệnh lý nào thường xuyên lặp lại hoặc có xu hướng tiến triển? Nguyên nhân có thể do đâu?
 4. **Kế hoạch hành động:** Đưa ra lời khuyên thiết thực về cách theo dõi sức khỏe tại nhà, thay đổi chế độ dinh dưỡng, vận động, và lịch tái khám định kỳ để cải thiện tình hình sức khỏe hiện tại, tập trung vào việc ổn định huyết áp và đường huyết nếu bệnh nhân có tiền sử bất thường.`;
 
-        return await this.route('trend', prompt, { temperature: 0.2 });
+        return await this.route('trend', prompt, {
+            temperature: 0.2,
+            metaOut: (opts && opts.metaOut) || null
+        });
     },
 
     // 3. Tra cứu chuyên sâu về bệnh
@@ -1264,7 +1294,11 @@ Vui lòng cung cấp một bài viết tham khảo y khoa chi tiết, sử dụn
 
 Hãy viết với văn phong đồng cảm, khoa học, chính xác, nhưng dễ hiểu đối với người không có chuyên môn y tế. Nếu thông tin đầu vào chưa đủ để kết luận chắc chắn, hãy nói rõ đây chỉ là tham khảo và khuyên bệnh nhân gặp bác sĩ để có chẩn đoán chính xác.`;
 
-        return await this.route('search', prompt + this.getLanguagePromptInstruction(), { temperature: 0.2, cacheable: !(opts && opts.skipCache) });
+        return await this.route('search', prompt + this.getLanguagePromptInstruction(), {
+            temperature: 0.2,
+            cacheable: !(opts && opts.skipCache),
+            metaOut: (opts && opts.metaOut) || null
+        });
     },
 
     /**
@@ -1293,7 +1327,7 @@ Câu hỏi của người dùng: "${userQuestion}"${langInstruction}`;
     },
 
     // 5. Phân tích thuốc chuyên sâu
-    async analyzeMedications(treatmentText) {
+    async analyzeMedications(treatmentText, opts = {}) {
         const prompt = `Bạn là một dược sĩ lâm sàng giàu kinh nghiệm. Dưới đây là nội dung phần "Điều trị / Thuốc" trích xuất từ một hồ sơ khám bệnh:
 "${treatmentText}"
 
@@ -1305,7 +1339,10 @@ Hãy phân tích chuyên sâu về các loại thuốc (nếu có) trong nội d
 Nếu văn bản trên không chứa tên thuốc rõ ràng hoặc chỉ là lời khuyên chung chung, hãy giải thích ngắn gọn ý nghĩa của lời khuyên đó.
 *LƯU Ý QUAN TRỌNG:* Cuối bài, luôn thêm dòng cảnh báo in nghiêng: "*Lưu ý: Thông tin trên chỉ mang tính chất tham khảo. Vui lòng luôn tuân thủ chính xác liều lượng và chỉ định của Bác sĩ điều trị. Không tự ý ngưng thuốc.*"`;
 
-        return await this.route('chat', prompt, { temperature: 0.2 });
+        return await this.route('chat', prompt, {
+            temperature: 0.2,
+            metaOut: (opts && opts.metaOut) || null
+        });
     },
 
     // 6. Hỏi đáp AI với Hồ sơ bệnh án

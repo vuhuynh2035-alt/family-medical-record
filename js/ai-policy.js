@@ -278,6 +278,27 @@ const AIConfig = {
         const m = this.findModel(provider, id) || this.findModel(provider, id, true);
         return m ? m.label : id;
     },
+    /** Tên hiển thị thân thiện, đầy đủ của mô hình AI (vd: 'gemini-4-neon' -> 'Gemini 4 Neon', 'gemini-3.0-flash' -> 'Gemini 3.0 Flash'). */
+    formatModelDisplayName(provider, modelId) {
+        const provShort = (this.PROVIDERS[provider] && this.PROVIDERS[provider].short) || provider || 'AI';
+        const raw = String(modelId || '').trim();
+        if (!raw) return provShort;
+        const m = this.findModel(provider, raw) || this.findModel(provider, raw, true);
+        if (m && m.label && m.label !== raw) return m.label;
+        const tokenMap = {
+            gemini: 'Gemini', gpt: 'GPT', glm: 'GLM', claude: 'Claude', deepseek: 'DeepSeek',
+            pro: 'Pro', flash: 'Flash', lite: 'Lite', mini: 'Mini',
+            neon: 'Neon', carbon: 'Carbon', helium: 'Helium', hydrogen: 'Hydrogen',
+            sonnet: 'Sonnet', haiku: 'Haiku', opus: 'Opus',
+            latest: 'Latest', preview: 'Preview'
+        };
+        return raw.split('-').filter(Boolean).map(tok => {
+            const lower = tok.toLowerCase();
+            if (tokenMap[lower]) return tokenMap[lower];
+            if (/^\d+(?:\.\d+)*$/.test(tok)) return tok;
+            return tok.charAt(0).toUpperCase() + tok.slice(1);
+        }).join(' ');
+    },
 
     // ---------------------------------------------------------------- Chọn mô hình cho từng tác vụ
     autoPick(task, regionId) {

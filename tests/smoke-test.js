@@ -943,7 +943,66 @@ function check(name, condition) {
       out.archiveViewModalStackingAndBack = assessShownOverArchive && backClosedAssessFirst && backClosedArchiveSecond;
       if (!modalArchive.classList.contains('hidden')) closeModal('modal-ai-archive');
 
-      // 6. Tạo file Backup -> xóa sạch kho AI trên máy -> Khôi phục từ file Backup -> toàn bộ đánh giá AI còn nguyên vẹn 100%
+      // 6. Đổi mô hình Gemini Neon -> Gemini Carbon trong Tra cứu chuyên sâu: tiêu đề, tên tệp lưu & dropdown phiên bản đều hiển thị đúng từng mô hình
+      const prevSettings = localStorage.getItem('family_settings');
+      try {
+        const sObj = DataManager.getSettings();
+        sObj.aiRegion = 'vn';
+        sObj.customModels = Object.assign({}, sObj.customModels, { gemini: ['gemini-4-neon', 'gemini-4-carbon'] });
+        sObj.aiTasks = Object.assign({}, sObj.aiTasks, { search: 'gemini|gemini-4-neon' });
+        DataManager.saveSettings(sObj);
+
+        AIService.searchDiseaseInfo = async (q, opts = {}) => {
+          const plan = AIConfig.resolve('search');
+          if (opts && opts.metaOut) {
+            opts.metaOut.provider = plan.provider;
+            opts.metaOut.model = plan.model;
+          }
+          return `### Tra cứu bằng ${plan.model}\nChủ đề: ${q}`;
+        };
+
+        await window.openRecordDiseaseSearch(m.id, rec.id, 'Ung thư trực tràng', false);
+        const hNeon = document.querySelector('#modal-ai-assessment .modal-header h3')?.innerText || '';
+        const listNeon = DataManager.getAiArchivesForRecord(m.id, rec.id, 'search', 'Ung thư trực tràng');
+        const neonOk = hNeon.includes('Tra cứu chuyên sâu (Gemini 4 Neon)')
+          && listNeon.length === 1
+          && listNeon[0].modelId === 'gemini-4-neon'
+          && listNeon[0].modelLabel === 'Gemini 4 Neon'
+          && listNeon[0].fileName.includes('Gemini-4-Neon');
+
+        // Đổi sang Gemini Carbon và cho tra cứu lại
+        await new Promise(r => setTimeout(r, 1100));
+        const sObj2 = DataManager.getSettings();
+        sObj2.aiTasks = Object.assign({}, sObj2.aiTasks, { search: 'gemini|gemini-4-carbon' });
+        DataManager.saveSettings(sObj2);
+
+        await window.openRecordDiseaseSearch(m.id, rec.id, 'Ung thư trực tràng', true);
+        const hCarbon = document.querySelector('#modal-ai-assessment .modal-header h3')?.innerText || '';
+        const listBoth = DataManager.getAiArchivesForRecord(m.id, rec.id, 'search', 'Ung thư trực tràng');
+        const verSel = document.getElementById('ai-assessment-version-select');
+        const optTexts = verSel ? Array.from(verSel.options).map(o => o.textContent).join(' | ') : '';
+        const carbonOk = hCarbon.includes('Tra cứu chuyên sâu (Gemini 4 Carbon)')
+          && listBoth.length === 2
+          && listBoth[0].fileName.includes('Gemini-4-Carbon')
+          && optTexts.includes('Gemini 4 Carbon')
+          && optTexts.includes('Gemini 4 Neon');
+
+        // Chọn lại bản Neon trong dropdown -> tiêu đề phải quay lại đúng Gemini 4 Neon
+        let switchBackOk = false;
+        if (verSel && listBoth.length === 2) {
+          verSel.value = listBoth[1].id;
+          verSel.dispatchEvent(new Event('change'));
+          const hBack = document.querySelector('#modal-ai-assessment .modal-header h3')?.innerText || '';
+          switchBackOk = hBack.includes('Tra cứu chuyên sâu (Gemini 4 Neon)');
+        }
+        closeModal('modal-ai-assessment');
+        out.modelNameTrackingAndSwitch = neonOk && carbonOk && switchBackOk;
+      } finally {
+        if (prevSettings === null) localStorage.removeItem('family_settings');
+        else localStorage.setItem('family_settings', prevSettings);
+      }
+
+      // 7. Tạo file Backup -> xóa sạch kho AI trên máy -> Khôi phục từ file Backup -> toàn bộ đánh giá AI còn nguyên vẹn 100%
       const backupJson = await DataManager.exportData({ data: true, settings: true, apiKeys: false });
       const parsedBackup = JSON.parse(backupJson);
       const hasArchiveKeyInBackup = !!parsedBackup.localStorage[`family_ai_archive_m_${m.id}`];
@@ -951,9 +1010,11 @@ function check(name, condition) {
       const wipedEmpty = DataManager.getRawAiArchive(m.id).length === 0;
       await DataManager.importData(backupJson);
       const restoredArchive = DataManager.getRawAiArchive(m.id);
-      out.backupAndRestorePreservesAiArchive = hasArchiveKeyInBackup && wipedEmpty && restoredArchive.length === 3
+      out.backupAndRestorePreservesAiArchive = hasArchiveKeyInBackup && wipedEmpty && restoredArchive.length === 5
         && restoredArchive.some(x => x.category === 'assessment' && x.content.includes('Phân tích AI lần 2'))
-        && restoredArchive.some(x => x.category === 'search' && x.searchQuery === 'Tăng huyết áp vô căn');
+        && restoredArchive.some(x => x.category === 'search' && x.searchQuery === 'Tăng huyết áp vô căn')
+        && restoredArchive.some(x => x.category === 'search' && x.modelLabel === 'Gemini 4 Neon')
+        && restoredArchive.some(x => x.category === 'search' && x.modelLabel === 'Gemini 4 Carbon');
     } finally {
       AIService.generateHealthAssessment = origAssess;
       AIService.searchDiseaseInfo = origSearch;
@@ -966,6 +1027,7 @@ function check(name, condition) {
   check('Tra cứu chuyên sâu tự động lưu trên máy theo thời gian và mở xem lại offline ngay lập tức', aiArchiveCheck.autoSavedSearchAndCachedOffline);
   check('Kho thư mục Đánh giá AI: sắp xếp rõ theo Thư mục từng người -> Từng loại đánh giá -> Thứ tự thời gian', aiArchiveCheck.folderTreeGroupedByPersonAndType);
   check('Mở Xem từ Kho AI: hộp thoại đánh giá nổi phía trên Kho AI và nút Quay lại đóng đúng thứ tự', aiArchiveCheck.archiveViewModalStackingAndBack);
+  check('Tra cứu chuyên sâu ghi rõ tên mô hình (Gemini 4 Neon / Gemini 4 Carbon) trên tiêu đề, tên tệp lưu và khi chuyển đổi phiên bản', aiArchiveCheck.modelNameTrackingAndSwitch);
   check('Sao lưu & Khôi phục (Backup): đóng gói và khôi phục đầy đủ 100% Kho đánh giá AI của từng thành viên', aiArchiveCheck.backupAndRestorePreservesAiArchive);
 
   // Kiểm tra quét 4 ảnh trước -> tải thêm 2 ảnh sau: cảnh báo danh sách ảnh đổi, giữ cache 4 ảnh đầu & tự viết lại Báo cáo mới cho đủ 6 ảnh

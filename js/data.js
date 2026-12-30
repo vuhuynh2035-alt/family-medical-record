@@ -374,11 +374,12 @@ const DataManager = {
             .slice(0, 28);
     },
 
-    buildArchiveFileName(category, createdAt, hint = '') {
+    buildArchiveFileName(category, createdAt, hint = '', modelName = '') {
         const cat = this.AI_ARCHIVE_CATEGORIES[category] || this.AI_ARCHIVE_CATEGORIES.assessment;
         const ts = this.formatArchiveTimestamp(createdAt);
+        const cleanModel = this._slugifyHint(modelName);
         const cleanHint = this._slugifyHint(hint);
-        return `${ts.timeLabel}_${cat.slug}${cleanHint ? '_' + cleanHint : ''}`;
+        return `${ts.timeLabel}_${cat.slug}${cleanModel ? '_' + cleanModel : ''}${cleanHint ? '_' + cleanHint : ''}`;
     },
 
     getRawAiArchive(memberId) {
@@ -397,6 +398,7 @@ const DataManager = {
         const ts = this.formatArchiveTimestamp(itemData.createdAt || new Date());
         const category = this.AI_ARCHIVE_CATEGORIES[itemData.category] ? itemData.category : 'assessment';
         const id = itemData.id || ('air_' + this.generateId());
+        const modelLabel = itemData.modelLabel || itemData.provider || '';
         const entry = {
             id,
             memberId,
@@ -404,13 +406,15 @@ const DataManager = {
             createdAt: ts.iso,
             timeLabel: ts.timeLabel,
             displayTime: ts.displayTime,
-            fileName: itemData.fileName || this.buildArchiveFileName(category, ts.iso, itemData.title || itemData.searchQuery || ''),
+            fileName: itemData.fileName || this.buildArchiveFileName(category, ts.iso, itemData.title || itemData.searchQuery || '', modelLabel),
             title: itemData.title || (this.AI_ARCHIVE_CATEGORIES[category]?.shortLabel || 'Đánh giá AI'),
             subtitle: itemData.subtitle || '',
             recordId: itemData.recordId || null,
             searchQuery: itemData.searchQuery || null,
             trendReportId: itemData.trendReportId || null,
-            provider: itemData.provider || '',
+            modelId: itemData.modelId || '',
+            modelLabel,
+            provider: itemData.provider || modelLabel,
             content: itemData.content
         };
         const idx = list.findIndex(x => x.id === id || (entry.trendReportId && x.trendReportId === entry.trendReportId));
@@ -454,6 +458,7 @@ const DataManager = {
         this.getTrendReports(memberId).forEach(tr => {
             if (!tr || !tr.content || linkedTrendIds.has(tr.id)) return;
             const ts = this.formatArchiveTimestamp(tr.date);
+            const trModelLabel = tr.modelLabel || tr.provider || '';
             combined.push({
                 id: 'legacy_tr_' + tr.id,
                 memberId,
@@ -461,12 +466,14 @@ const DataManager = {
                 createdAt: ts.iso,
                 timeLabel: ts.timeLabel,
                 displayTime: ts.displayTime,
-                fileName: this.buildArchiveFileName('trend', ts.iso, ''),
+                fileName: this.buildArchiveFileName('trend', ts.iso, '', trModelLabel),
                 title: tr.title || 'Đánh giá xu hướng sức khỏe',
                 subtitle: (tr.comparedRecordsSummary || '').replace(/<br\s*\/?>/gi, ' · ').slice(0, 120),
                 recordId: null,
                 trendReportId: tr.id,
-                provider: '',
+                modelId: tr.modelId || '',
+                modelLabel: trModelLabel,
+                provider: trModelLabel,
                 content: tr.content
             });
         });
