@@ -533,9 +533,10 @@ const DataManager = {
         const all = this.getRawAiArchive(memberId).filter(x => x.category === category);
         const qNorm = String(searchQuery || '').trim().toLowerCase();
         return all.filter(x => {
-            if (recordId && x.recordId === recordId) return true;
-            if (category === 'search' && qNorm && String(x.searchQuery || '').trim().toLowerCase() === qNorm) return true;
-            return false;
+            if (category === 'search' && qNorm) {
+                return String(x.searchQuery || x.title || '').trim().toLowerCase() === qNorm;
+            }
+            return !!(recordId && x.recordId === recordId);
         }).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
     },
 
